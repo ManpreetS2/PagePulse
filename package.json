@@ -23,7 +23,7 @@
     "db:seed": "npm run db:seed -w server"
   },
   "devDependencies": {
-    "concurrently": "^10.0.6"
+    "concurrently": "^10.1.0"
   },
   "engines": {
     "node": ">=20"
