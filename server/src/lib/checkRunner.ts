@@ -14,8 +14,7 @@ import { getDb } from '../db.js';
 import { config } from '../config.js';
 import type { ChangeRow, CheckFrequency, CleanedPage, Fact, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
 import { fetchPage } from './fetcher.js';
-import { cleanPage } from './cleaner.js';
-import { PageTooComplexToReadError } from './pageLimits.js';
+import { cleanPageSafely, PageTooComplexToReadError } from './cleanRunner.js';
 import { extractFacts, summarizeFacts } from './extract.js';
 import { matchSectionToBaseline, SECTION_MATCH_MIN_CONFIDENCE } from './sectionMatch.js';
 import { diffSectionText } from './diffEngine.js';
@@ -208,7 +207,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     let tooComplex: string | null = null;
     if (fetchResult.status === 'ok') {
       try {
-        cleanedPage = cleanPage(fetchResult.html, fetchResult.finalUrl);
+        cleanedPage = await cleanPageSafely(fetchResult.html, fetchResult.finalUrl);
       } catch (err) {
         if (!(err instanceof PageTooComplexToReadError)) throw err;
         tooComplex = err.message;

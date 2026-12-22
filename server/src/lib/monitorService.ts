@@ -5,8 +5,7 @@
 import { getDb } from '../db.js';
 import type { CheckFrequency, CleanedPage, MonitorRow, ParsedIntent, TargetType } from '../types.js';
 import { fetchPage, type FetchResult } from './fetcher.js';
-import { cleanPage } from './cleaner.js';
-import { PageTooComplexToReadError } from './pageLimits.js';
+import { cleanPageSafely, PageTooComplexToReadError } from './cleanRunner.js';
 import { parseIntent } from './intent.js';
 import { rankSectionsForIntent, type RankedSection } from './sectionMatch.js';
 import { extractFacts, summarizeFacts } from './extract.js';
@@ -22,7 +21,10 @@ export class MonitorCreationError extends Error {
 }
 
 export interface PreviewResult {
-  fetch: Pick<FetchResult, 'status' | 'httpStatus' | 'finalUrl' | 'details'>;
+  fetch: Pick<FetchResult, 'status' | 'httpStatus' | 'finalUrl' | 'details'> & {
+    /** Fetched, but refused because reading it passed a limit. */
+    tooComplex?: boolean;
+  };
   retrievalTime: string;
   page: CleanedPage;
   intent: ParsedIntent;
@@ -59,11 +61,11 @@ export async function previewUrl(url: string, userIntent: string): Promise<Previ
   }
   let page: CleanedPage;
   try {
-    page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+    page = await cleanPageSafely(fetchResult.html, fetchResult.finalUrl);
   } catch (err) {
     if (!(err instanceof PageTooComplexToReadError)) throw err;
     return {
-      fetch: { status: 'unsupported', httpStatus: fetchResult.httpStatus, finalUrl: fetchResult.finalUrl, details: err.message },
+      fetch: { status: 'unsupported', httpStatus: fetchResult.httpStatus, finalUrl: fetchResult.finalUrl, details: err.message, tooComplex: true },
       retrievalTime,
       page: { title: '', finalUrl: fetchResult.finalUrl, sections: [], fullText: '' },
       intent: parseIntent(userIntent),
@@ -112,9 +114,19 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
       fetchResult.status
     );
   }
+  let item: ItemColumns | null = null;
+  if (input.item) {
+    try {
+      item = confirmItem(fetchResult.html, input.item);
+    } catch (err) {
+      if (err instanceof ItemSelectionError) throw new MonitorCreationError(err.message, 'item');
+      throw err;
+    }
+  }
+
   let page: CleanedPage;
   try {
-    page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+    page = await cleanPageSafely(fetchResult.html, fetchResult.finalUrl);
   } catch (err) {
     if (err instanceof PageTooComplexToReadError) throw new MonitorCreationError(err.message, 'unsupported');
     throw err;
@@ -127,16 +139,6 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
   }
 
   const intent = applyOverrides(parseIntent(input.userIntent), input.intentOverrides);
-
-  let item: ItemColumns | null = null;
-  if (input.item) {
-    try {
-      item = confirmItem(fetchResult.html, input.item);
-    } catch (err) {
-      if (err instanceof ItemSelectionError) throw new MonitorCreationError(err.message, 'item');
-      throw err;
-    }
-  }
 
   // Section selection: explicit heading → explicit index → best-ranked.
   let sectionIdx = -1;

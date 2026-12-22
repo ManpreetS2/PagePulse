@@ -9,14 +9,27 @@
  */
 import type { ChangeCategory, DetectedChange, Fact } from '../types.js';
 import { extractFactsFromSentence } from './extract.js';
+import { findPrices } from './priceText.js';
 import { normalize, sentenceSimilarity, sentenceVector, splitSentences, vectorSimilarity } from './textUtils.js';
 
 const REQUIREMENT_CONTEXT_RE = /\b(minimum|at least|required|must|no more than|maximum|need(?:ed)?|cutoff|threshold)\b/i;
 const LOCATION_CONTEXT_RE = /\b(located|location|venue|held (at|in)|takes? place|moved to|address|room|hall|building|campus|center|centre|auditorium)\b/i;
 
-/** Above this many old×new combinations, only lines at similar positions are compared. */
-const MAX_COMPARISONS = 1_000_000;
-const NEARBY_LINES = 100;
+/** Above this many old×new combinations, comparing every pair is too slow. */
+const MAX_COMPARISONS = 4_000_000;
+/** Lines less alike than this are never one edited line. */
+const MIN_SIMILARITY = 0.3;
+
+/** A line with its price amounts blanked out: what says which line it is. */
+function withoutAmounts(line: string): string {
+  let out = '';
+  let end = 0;
+  for (const price of findPrices(line)) {
+    out += `${line.slice(end, price.start)}\u0000`;
+    end = price.start + price.raw.length;
+  }
+  return normalize(out + line.slice(end));
+}
 
 /** Positions of each key, in order. */
 function positions(keys: Array<string | null>): Map<string, number[]> {
@@ -72,33 +85,49 @@ function pairLines(oldLines: string[], newLines: string[]): {
     pairs.push({ oldLine: oldLines[i]!, newLine: newLines[j]!, similarity: sentenceSimilarity(oldLines[i]!, newLines[j]!) });
   }
 
-  const prepare = (lines: string[], used: Set<number>) =>
-    lines.flatMap((line, index) =>
-      used.has(index) ? [] : [{ index, vector: sentenceVector(line), location: LOCATION_CONTEXT_RE.test(line) }]
-    );
-  const oldRest = prepare(oldLines, usedOld);
-  const newRest = prepare(newLines, usedNew);
-  const all = oldRest.length * newRest.length <= MAX_COMPARISONS;
+  const take = (i: number, j: number, similarity: number) => {
+    usedOld.add(i);
+    usedNew.add(j);
+    pairs.push({ oldLine: oldLines[i]!, newLine: newLines[j]!, similarity });
+  };
+  const oldCount = oldLines.length - usedOld.size;
+  const newCount = newLines.length - usedNew.size;
 
-  const candidates: Array<{ i: number; j: number; sim: number }> = [];
-  oldRest.forEach((a, rank) => {
-    const middle = Math.round((rank * newRest.length) / oldRest.length);
-    const from = all ? 0 : Math.max(0, middle - NEARBY_LINES);
-    const to = all ? newRest.length : Math.min(newRest.length, middle + NEARBY_LINES + 1);
-    for (let k = from; k < to; k++) {
-      const b = newRest[k]!;
-      const sim = vectorSimilarity(a.vector, b.vector);
-      // Sentences describing the same location/venue often share few tokens
-      // after the venue changes; pair them on shared context instead.
-      if (sim >= 0.3 || (sim >= 0.15 && a.location && b.location)) candidates.push({ i: a.index, j: b.index, sim });
+  if (oldCount * newCount <= MAX_COMPARISONS) {
+    const prepare = (lines: string[], used: Set<number>) =>
+      lines.flatMap((line, index) =>
+        used.has(index) ? [] : [{ index, vector: sentenceVector(line), location: LOCATION_CONTEXT_RE.test(line) }]
+      );
+    const newRest = prepare(newLines, usedNew);
+    const candidates: Array<{ i: number; j: number; sim: number }> = [];
+    for (const a of prepare(oldLines, usedOld)) {
+      for (const b of newRest) {
+        const sim = vectorSimilarity(a.vector, b.vector);
+        // Sentences describing the same location/venue often share few tokens
+        // after the venue changes; pair them on shared context instead.
+        if (sim >= MIN_SIMILARITY || (sim >= 0.15 && a.location && b.location)) candidates.push({ i: a.index, j: b.index, sim });
+      }
     }
-  });
-  candidates.sort((a, b) => b.sim - a.sim);
-  for (const c of candidates) {
-    if (usedOld.has(c.i) || usedNew.has(c.j)) continue;
-    usedOld.add(c.i);
-    usedNew.add(c.j);
-    pairs.push({ oldLine: oldLines[c.i]!, newLine: newLines[c.j]!, similarity: c.sim });
+    candidates.sort((a, b) => b.sim - a.sim);
+    for (const c of candidates) {
+      if (!usedOld.has(c.i) && !usedNew.has(c.j)) take(c.i, c.j, c.sim);
+    }
+  } else {
+    // Too many to compare. Pair only lines that are the same apart from their
+    // amounts; anything less certain is reported as removed and added, because
+    // a wrong pair would read as a price that rose or fell.
+    const keys = (lines: string[], used: Set<number>) =>
+      positions(lines.map((line, i) => (used.has(i) ? null : withoutAmounts(line))));
+    const newKeys = keys(newLines, usedNew);
+    for (const [key, olds] of keys(oldLines, usedOld)) {
+      const news = newKeys.get(key);
+      // With unequal numbers of look-alike lines there is no telling which went.
+      if (news?.length !== olds.length) continue;
+      olds.forEach((i, n) => {
+        const similarity = sentenceSimilarity(oldLines[i]!, newLines[news[n]!]!);
+        if (similarity >= MIN_SIMILARITY) take(i, news[n]!, similarity);
+      });
+    }
   }
 
   const removed = oldLines.filter((_, i) => !usedOld.has(i));

@@ -1,5 +1,5 @@
 /** Pages that must not stall the server (#39). No real websites are used. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
 import { cleanPage } from '../src/lib/cleaner.js';
 import { diffSectionText } from '../src/lib/diffEngine.js';
@@ -12,58 +12,107 @@ vi.mock('../src/lib/fetcher.js', () => ({
   fetchPage: async (url: string) => ({ status: 'ok', httpStatus: 200, html: web.html, finalUrl: url, details: 'Fetched.' })
 }));
 const { createApp } = await import('../src/app.js');
+const { cleanPageSafely, restartCleaner } = await import('../src/lib/cleanRunner.js');
+const { config } = await import('../src/config.js');
 const { closeDb } = await import('../src/db.js');
 
 beforeEach(() => closeDb());
 
-const doc = (body: string) => `<!doctype html><html><head><title>T</title></head><body>${body}</body></html>`;
-const nest = (n: number, inner: string) => `${'<div>'.repeat(n)}${inner}${'</div>'.repeat(n)}`;
-const ok = doc('<main><h1>Fees</h1><p>The fee is $5.00 for each visit to the hall.</p></main>');
-const deep = doc(nest(400, '<p>The fee is $5.00.</p>'));
-const manyElements = doc('<i></i>'.repeat(160_000));
-const manyChains = doc(nest(140, '<p>x</p>').repeat(200));
-const manyAttributes = doc(`<div ${Array.from({ length: 50_000 }, (_, i) => `a${i}`).join(' ')}>x</div>`);
-const unclosed = doc(Array.from({ length: 5_000 }, (_, i) => `<p><b class=c${i}>x`).join(''));
-const MESSAGE = /nested too deeply|too many elements|too many attributes/i;
+const doc = (body: string) => `<!doctype html><html><head><title>T</title></head><body><main>${body}</main></body></html>`;
+const many = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join('');
+const ok = doc('<h1>Fees</h1><p>The fee is $5.00 for each visit to the hall.</p>');
+const attributes = many(20_000, (i) => `a${i} `);
+const unclosed = many(1_200, (i) => `<p><b class=c${i}>x`);
+/** Pages that are slow to read, including ones whose markup hides it. */
+const slowPages: Array<[string, string]> = [
+  ['unclosed tags in noscript', doc(`<noscript>${unclosed}</noscript>`)],
+  ['unclosed tags in svg style', doc(`<svg><style>${many(6_000, (i) => `<p><b class=c${i}>x`)}</style></svg>`)],
+  ['attributes hidden by CDATA', doc(`<![CDATA[><div ${attributes}>x</div>]]>`)],
+  ['attributes hidden by a comment', doc(`<!--x--!><div ${attributes}>x</div><!---->`)],
+  ['very many elements', doc('<i></i>'.repeat(160_000))]
+];
 const url = 'https://example.com/p';
 const userIntent = 'Alert me if the price changes';
+const MESSAGE = /cannot be monitored: (reading it took too long|reading it needed too much memory|it is nested too deeply)/;
 
-describe('pages too complex to clean', () => {
-  it.each([['deeply nested', deep], ['made of too many elements', manyElements], ['made of many deep chains', manyChains],
-    ['one tag with very many attributes', manyAttributes], ['full of unclosed formatting tags', unclosed]])(
-    'refuses a page that is %s, quickly',
-    (_label, html) => {
-      const start = Date.now();
-      expect(() => cleanPage(html, url)).toThrow(MESSAGE);
-      expect(Date.now() - start).toBeLessThan(5000);
+/** The longest the event loop went without running a timer while `work` ran. */
+async function longestPause(work: () => Promise<unknown>): Promise<number> {
+  let last = Date.now();
+  let longest = 0;
+  const beat = setInterval(() => {
+    longest = Math.max(longest, Date.now() - last);
+    last = Date.now();
+  }, 20);
+  try {
+    await work();
+  } finally {
+    clearInterval(beat);
+  }
+  return Math.max(longest, Date.now() - last);
+}
+
+describe('pages too slow or too big to read', () => {
+  const { timeoutMs } = config.clean;
+  beforeAll(() => void (config.clean.timeoutMs = 2_000));
+  afterAll(() => void (config.clean.timeoutMs = timeoutMs));
+
+  it.each(slowPages)('gives up on %s without blocking the server', async (_label, html) => {
+    let failure: unknown;
+    const pause = await longestPause(() => cleanPageSafely(html, url).catch((err) => (failure = err)));
+    expect(String(failure)).toMatch(MESSAGE);
+    expect(pause).toBeLessThan(1_000);
+    expect((await cleanPageSafely(ok, url)).fullText).toContain('$5.00');
+  }, 30_000);
+
+  it('gives up on a page that needs too much memory, and carries on', async () => {
+    const { maxMemoryMb } = config.clean;
+    config.clean.maxMemoryMb = 64;
+    config.clean.timeoutMs = 20_000;
+    try {
+      // A page past the time limit first, so the next worker gets the small memory limit.
+      await restartCleaner();
+      await expect(cleanPageSafely(doc('<i></i>'.repeat(160_000)), url)).rejects.toThrow(/too much memory/);
+    } finally {
+      config.clean.maxMemoryMb = maxMemoryMb;
+      config.clean.timeoutMs = 2_000;
+      await restartCleaner();
     }
-  );
+    expect((await cleanPageSafely(ok, url)).fullText).toContain('$5.00');
+  }, 60_000);
 
-  it('still reads a page nested 100 deep', () => {
-    expect(cleanPage(doc(nest(100, '<p>The fee is $5.00.</p>')), url).fullText).toContain('$5.00');
-  });
+  it.each([
+    ['160 unclosed divs', doc(many(160, (i) => `<div><p>Paragraph ${i}: the fee is $${i}.00.</p>`))],
+    ['deeply nested but quick', doc(`${'<div>'.repeat(300)}<p>The fee is $5.00.</p>${'</div>'.repeat(300)}`)],
+    ['an ordinary page', ok]
+  ])('reads %s exactly as the cleaner does', async (_label, html) => {
+    config.clean.timeoutMs = 20_000;
+    expect(await cleanPageSafely(html, url)).toEqual(cleanPage(html, url));
+    config.clean.timeoutMs = 2_000;
+  }, 30_000);
+
+  const slow = slowPages[0]![1];
 
   it('tells the user at preview', async () => {
-    web.html = deep;
+    web.html = slow;
     const res = await supertest(createApp()).post('/api/preview').send({ url, userIntent });
     expect(res.status).toBe(200);
-    expect(res.body.fetch.status).toBe('unsupported');
+    expect(res.body.fetch).toMatchObject({ status: 'unsupported', tooComplex: true });
     expect(res.body.fetch.details).toMatch(MESSAGE);
-  });
+  }, 30_000);
 
   it('tells the user at create', async () => {
-    web.html = deep;
+    web.html = slow;
     const res = await supertest(createApp()).post('/api/monitors').send({ name: 'M', url, userIntent, checkFrequency: 'manual' });
     expect(res.status).toBe(422);
     expect(res.body.error.message).toMatch(MESSAGE);
-  });
+  }, 30_000);
 
-  it('tells the user at check', async () => {
+  it('tells the user at check, once, and recovers', async () => {
     const request = supertest(createApp());
     web.html = ok;
     const made = await request.post('/api/monitors').send({ name: 'M', url, userIntent, checkFrequency: 'manual' });
     expect(made.status).toBe(201);
-    web.html = deep;
+    web.html = slow;
     const res = await request.post(`/api/monitors/${made.body.id}/check`);
     expect(res.status).toBe(200);
     expect(res.body.monitor.status).toBe('uncertain');
@@ -72,27 +121,27 @@ describe('pages too complex to clean', () => {
     expect(notes.filter((n) => MESSAGE.test(n.message))).toHaveLength(1);
     await request.post(`/api/monitors/${made.body.id}/check`);
     expect((await request.get('/api/notifications')).body).toHaveLength(notes.length);
-    // Once the page is readable again it is compared with the last good version.
     web.html = ok;
     const back = await request.post(`/api/monitors/${made.body.id}/check`);
     expect(back.body.monitor.status).toBe('healthy');
     expect(back.body.changes).toHaveLength(0);
-  });
+  }, 30_000);
 
-  it('still alerts on a confirmed item when the rest of the page is too complex to clean', async () => {
+  it('still alerts on a confirmed item when the rest of the page is too slow to read', async () => {
     const request = supertest(createApp());
-    const item = (price: string, extra = '') => doc(`<main><h1>Kettle</h1><p class="price">${price}</p></main>${extra}`);
+    const item = (price: string, extra = '') =>
+      `<!doctype html><html><head><title>T</title></head><body><main><h1>Kettle</h1><p class="price">${price}</p></main>${extra}</body></html>`;
     web.html = item('$59.00');
     const found = (await request.post('/api/preview').send({ url, userIntent })).body.items;
     const made = await request.post('/api/monitors').send({
       name: 'K', url, userIntent, checkFrequency: 'manual', item: { nameId: found.names[0].id, priceId: found.prices[0].id }
     });
     expect(made.status).toBe(201);
-    web.html = item('$49.00', nest(400, '<p>x</p>'));
+    web.html = item('$49.00', `<noscript>${unclosed}</noscript>`);
     await request.post(`/api/monitors/${made.body.id}/check`);
     const notes = (await request.get('/api/notifications')).body as Array<{ title: string }>;
     expect(notes.filter((n) => n.title.startsWith('K: decreased'))).toHaveLength(1);
-  });
+  }, 30_000);
 });
 
 describe('long text does not stall comparison', () => {
@@ -119,8 +168,37 @@ describe('long text does not stall comparison', () => {
 
   it('compares 3,000 rows that all changed', () => {
     const rows = (p: number) => Array.from({ length: 3000 }, (_, i) => `name ${i} | $${p}.00`).join('\n');
-    let changes: unknown[] = [];
+    let changes: Array<{ category: string }> = [];
     expect(timed(() => (changes = diffSectionText(rows(5), rows(6))))).toBeLessThan(8000);
-    expect(changes).toHaveLength(3000);
+    expect(changes.map((c) => c.category)).toEqual(Array(3000).fill('value_increase'));
+  });
+});
+
+describe('very long price lists are never mispaired', () => {
+  type Row = [number, number];
+  // Every price changes, so these are all above the size where every pair is compared.
+  const list: Row[] = Array.from({ length: 3000 }, (_, i) => [1000 + i, 20 + ((i * 37) % 400)]);
+  const text = (rows: Row[]) => rows.map(([id, price]) => `Stove model ${id} | $${price}.00`).join('\n');
+  const raise = (rows: Row[]): Row[] => rows.map(([id, price]) => [id, price + 1]);
+  const inserted: Row[] = Array.from({ length: 2500 }, (_, i) => [10_000 + i, 9]);
+
+  it.each<[string, Row[], Row[]]>([
+    ['re-sorted', list, raise(list).sort((a, b) => a[1] - b[1] || b[0] - a[0])],
+    ['with rows inserted on top', list, [...inserted, ...raise(list)]],
+    ['with the first 200 rows removed', list, raise(list.slice(200))]
+  ])('%s', (_label, before, after) => {
+    const changes = diffSectionText(text(before), text(after));
+    const now = new Map(after);
+    const real = before.filter(([id, price]) => now.has(id) && now.get(id) !== price);
+    expect(changes.filter((c) => c.category === 'value_decrease')).toHaveLength(0);
+    const rises = changes.filter((c) => c.category === 'value_increase');
+    expect(rises).toHaveLength(real.length);
+    for (const c of rises) expect(c.oldEvidence.split(' | ')[0]).toBe(c.newEvidence.split(' | ')[0]);
+  });
+
+  it('reports look-alike lines as removed and added when their number changed', () => {
+    const bare = (prices: number[]) => prices.map((p) => `Price: $${p}.00`).join('\n');
+    const changes = diffSectionText(bare(list.map(([, p]) => p)), bare(list.slice(200).map(([, p]) => p + 1000)));
+    expect(changes.every((c) => c.category === 'removal' || c.category === 'addition')).toBe(true);
   });
 });

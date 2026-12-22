@@ -1,12 +1,14 @@
 import { createApp } from './app.js';
 import { config, emailConfigured } from './config.js';
 import { getDb } from './db.js';
+import { warmCleaner } from './lib/cleanRunner.js';
 import { oldDataNotice } from './lib/oldDataNotice.js';
 import { recoverStuckCheckingMonitors } from './lib/stuckChecks.js';
 import { setSelfOrigin } from './selfOrigin.js';
 import { startScheduler } from './scheduler.js';
 
 getDb(); // Initialize the database (creates schema on first run).
+warmCleaner();
 
 // Any monitor left in `checking` from a previous process must be recovered
 // before the scheduler starts, or it would be skipped forever.

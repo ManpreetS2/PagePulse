@@ -10,7 +10,7 @@ All notable changes to PagePulse are documented in this file.
 
 ### Fixed
 
-- **Pages that stalled the server** (#39) — a page nested more than 150 deep, with more than 100,000 elements, or with more than 1,000 attributes on one tag is now refused with a message, at preview, create and check. Very long lines and pages where thousands of lines change are compared far faster. On a very large section (over 1,000 changed lines on each side), a changed line is only paired with lines near its own position.
+- **Pages that stalled the server** (#39) — pages are now read in a separate worker thread with a limit of 30 seconds and 1 GB (`PAGEPULSE_CLEAN_TIMEOUT_MS`, `PAGEPULSE_CLEAN_MEMORY_MB`). A page past either is refused with a message and the server keeps answering meanwhile. Very long lines and pages where thousands of lines change are compared far faster; above 2,000 changed lines on each side, lines are paired only when they differ in amounts alone, and otherwise reported as removed and added.
 
 ## 1.1.1
 

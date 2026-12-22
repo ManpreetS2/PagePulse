@@ -13,7 +13,6 @@ import type { Element } from 'domhandler';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { Readability } from '@mozilla/readability';
 import type { CleanedPage, Section } from '../types.js';
-import { assertReadable } from './pageLimits.js';
 
 const REMOVE_SELECTORS = [
   'script', 'style', 'noscript', 'template', 'iframe', 'svg', 'canvas', 'object', 'embed',
@@ -155,7 +154,6 @@ function extractSections($: cheerio.CheerioAPI, root: cheerio.Cheerio<Element>):
 }
 
 export function cleanPage(html: string, finalUrl: string): CleanedPage {
-  assertReadable(html);
   const $raw = cheerio.load(html);
   const title = collapse($raw('title').first().text()) || collapse($raw('h1').first().text()) || finalUrl;
 

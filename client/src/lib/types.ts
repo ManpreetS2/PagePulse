@@ -160,7 +160,7 @@ export interface Notification {
 }
 
 export interface PreviewResult {
-  fetch: { status: string; httpStatus: number | null; finalUrl: string; details: string };
+  fetch: { status: string; httpStatus: number | null; finalUrl: string; details: string; tooComplex?: boolean };
   retrievalTime: string;
   page: { title: string; finalUrl: string; sections: Section[]; fullText: string };
   intent: ParsedIntent;

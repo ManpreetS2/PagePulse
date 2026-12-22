@@ -18,6 +18,11 @@ export const config = {
     maxBytes: 3 * 1024 * 1024,
     userAgent: 'PagePulseBot/1.0 (+https://github.com/ManpreetS2/pagepulse; change monitoring)'
   },
+  /** Limits on reading one page; past them the page is refused. */
+  clean: {
+    timeoutMs: Number(env.PAGEPULSE_CLEAN_TIMEOUT_MS ?? 30_000),
+    maxMemoryMb: Number(env.PAGEPULSE_CLEAN_MEMORY_MB ?? 1024)
+  },
   scheduler: {
     enabled: env.NODE_ENV !== 'test' && env.PAGEPULSE_DISABLE_SCHEDULER !== '1',
     /** Minimum milliseconds between fetches to the same host. */

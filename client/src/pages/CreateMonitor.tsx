@@ -60,17 +60,22 @@ export default function CreateMonitor() {
       setItem({ nameId: '', priceId: '' });
       if (result.fetch.status !== 'ok') {
         const detail = result.fetch.details || 'Unknown fetch problem.';
+        if (result.fetch.tooComplex) {
+          setError(`${detail} Next: monitor a smaller or simpler page.`);
+          setStep(1);
+          return;
+        }
         const guidance =
           result.fetch.status === 'blocked'
             ? ' What happened: the URL is private, unsupported, or blocked. Why it matters: PagePulse only fetches public http(s) HTML. Next: use a public page or an Evaluation Lab URL.'
             : result.fetch.status === 'timeout'
               ? ' What happened: the request timed out. Why it matters: slow or unreachable pages cannot be checked reliably. Next: retry later or choose a lighter page.'
               : result.fetch.status === 'unsupported'
-                ? ' Why it matters: PagePulse cannot read this page reliably. Next: point the monitor at a smaller or simpler HTML page.'
+                ? ' What happened: the response was not HTML/text. Why it matters: PDFs and binary downloads are not supported. Next: point the monitor at an HTML page.'
                 : result.fetch.status === 'network_error'
                   ? ' What happened: DNS or network failed. Why it matters: PagePulse could not reach the host. Next: check the hostname spelling or try a lab page.'
                   : ' Why it matters: without a successful fetch, PagePulse cannot create a baseline. Next: fix the URL or try an Evaluation Lab page.';
-        setError(`This page cannot be monitored (${result.fetch.status}): ${detail.replace(/^This page cannot be monitored: |\.$/g, '')}.${guidance}`);
+        setError(`This page cannot be monitored (${result.fetch.status}): ${detail}.${guidance}`);
         setStep(1);
         return;
       }
