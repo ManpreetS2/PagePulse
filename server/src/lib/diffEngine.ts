@@ -178,12 +178,16 @@ function diffPair(oldLine: string, newLine: string): DetectedChange[] {
   // Fallback: bare numeric tokens that typed extraction missed
   // (e.g. "60 transferable quarter units" → "90 transferable quarter units").
   if (changes.length === 0) {
-    const numRe = /\d{1,3}(?:,\d{3})*(?:\.\d+)?/g;
+    const numRe = /(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g;
     const oldNums: string[] = oldLine.match(numRe) ?? [];
     const newNums: string[] = newLine.match(numRe) ?? [];
-    if (oldNums.join('|') !== newNums.join('|')) {
-      const oldOnly = oldNums.filter((n) => !newNums.includes(n));
-      const newOnly = newNums.filter((n) => !oldNums.includes(n));
+    // "1,000" and "1000" are the same number.
+    const plain = (n: string) => n.replace(/,/g, '');
+    const oldPlain = oldNums.map(plain);
+    const newPlain = newNums.map(plain);
+    if (oldPlain.join('|') !== newPlain.join('|')) {
+      const oldOnly = oldNums.filter((n) => !newPlain.includes(plain(n)));
+      const newOnly = newNums.filter((n) => !oldPlain.includes(plain(n)));
       const oldRaw = oldOnly[0] ?? oldNums.join(', ');
       const newRaw = newOnly[0] ?? newNums.join(', ');
       const oldVal = Number((oldOnly[0] ?? '').replace(/,/g, ''));

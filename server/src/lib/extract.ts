@@ -24,7 +24,7 @@ const DATE_RES: RegExp[] = [
 ];
 
 const TIME_RE = /\b(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?\b/gi;
-const PRICE_RE = /(?:\$|us\$|usd\s?|€|£)\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\b/gi;
+const PRICE_RE = /(?:\$|us\$|usd\s?|€|£)\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\b/gi;
 const PERCENT_RE = /\b(\d{1,3}(?:\.\d{1,2})?)\s?%/g;
 const GPA_RE = /\b([0-4]\.\d{1,2})\b/g;
 const EMAIL_RE = /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g;
