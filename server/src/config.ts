@@ -1,10 +1,14 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const env = process.env;
 
+// `src/` and the built `dist/` sit at the same depth, so this is <repo>/data for both.
+const defaultDataDir = fileURLToPath(new URL('../../data', import.meta.url));
+
 export const config = {
   port: Number(env.PORT ?? 3000),
-  dataDir: path.resolve(env.DATA_DIR ?? path.join(process.cwd(), '..', 'data')),
+  dataDir: path.resolve(env.DATA_DIR ?? defaultDataDir),
   /** Set by tests to use an in-memory database. */
   dbFile: env.PAGEPULSE_DB ?? '',
   fetch: {
