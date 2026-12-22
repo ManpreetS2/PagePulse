@@ -38,7 +38,14 @@ export async function schedulerTick(): Promise<void> {
       )
       .all(new Date().toISOString()) as MonitorRow[];
 
+    const stillDue = getDb().prepare(
+      `SELECT 1 FROM monitors
+       WHERE id = ? AND status NOT IN ('paused', 'checking') AND checkFrequency != 'manual'
+         AND nextCheckAt IS NOT NULL AND nextCheckAt <= ?`
+    );
     for (const monitor of due) {
+      // Earlier checks in this tick take time: it may be paused, edited, or deleted by now.
+      if (!stillDue.get(monitor.id, new Date().toISOString())) continue;
       // Per-domain politeness: skip this tick if the host was hit recently.
       let host = '';
       try {

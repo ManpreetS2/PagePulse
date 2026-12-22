@@ -5,6 +5,10 @@
  * alert. Also maintains monitor status, failure counts, and next-check
  * scheduling. A per-process lock prevents the same monitor from being
  * checked twice concurrently.
+ *
+ * The monitor can be paused, edited, or deleted while a check is waiting on
+ * the network or the comparison provider, so the row is re-read after every
+ * wait, before anything is written.
  */
 import { getDb } from '../db.js';
 import { config } from '../config.js';
@@ -61,6 +65,8 @@ export interface CheckOutcome {
   message: string;
   /** Present when the check found page changes but created no alerts. */
   quietReport: QuietReport | null;
+  /** Set when the monitor was deleted while the check ran; nothing was written after that. */
+  monitorDeleted?: true;
 }
 
 function emptyOutcome(
@@ -76,6 +82,20 @@ function emptyOutcome(
     message,
     quietReport: extras.quietReport ?? null
   };
+}
+
+function readMonitor(id: number): MonitorRow | undefined {
+  return getDb().prepare('SELECT * FROM monitors WHERE id = ?').get(id) as MonitorRow | undefined;
+}
+
+function deletedOutcome(): CheckOutcome {
+  return { ...emptyOutcome('failed', 'Monitor not found.'), monitorDeleted: true };
+}
+
+/** A pause made before or during the check wins over its result. */
+function scheduleAfterCheck(monitor: MonitorRow): { paused: boolean; nextCheckAt: string | null } {
+  const paused = monitor.status === 'paused';
+  return { paused, nextCheckAt: paused ? null : computeNextCheck(monitor.checkFrequency) };
 }
 
 function parseIntentJson(monitor: MonitorRow): ParsedIntent {
@@ -130,17 +150,17 @@ function updateMonitor(id: number, fields: Record<string, string | number | null
  */
 export async function runCheck(monitorId: number): Promise<CheckOutcome> {
   const db = getDb();
-  const monitor = db.prepare('SELECT * FROM monitors WHERE id = ?').get(monitorId) as MonitorRow | undefined;
+  let monitor = readMonitor(monitorId);
   if (!monitor) return emptyOutcome('failed', 'Monitor not found.');
 
   if (runningMonitors.has(monitorId)) {
     return emptyOutcome(monitor.status, 'A check is already running for this monitor.');
   }
   runningMonitors.add(monitorId);
-  const wasPaused = monitor.status === 'paused';
   const startedAt = Date.now();
   try {
-    updateMonitor(monitorId, { status: 'checking' });
+    // A paused monitor stays marked paused, so a crash here cannot resume it.
+    if (monitor.status !== 'paused') updateMonitor(monitorId, { status: 'checking' });
 
     // ---- Fetch (with limited retries for transient failures) ----
     let fetchResult = await fetchPage(monitor.url);
@@ -150,15 +170,18 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
       fetchResult = await fetchPage(monitor.url);
     }
 
+    monitor = readMonitor(monitorId);
+    if (!monitor) return deletedOutcome();
+    let { paused, nextCheckAt } = scheduleAfterCheck(monitor);
+
     const now = new Date().toISOString();
-    const nextCheckAt = computeNextCheck(monitor.checkFrequency);
     const durationMs = Date.now() - startedAt;
 
     if (fetchResult.status !== 'ok') {
       const failureCount = monitor.failureCount + 1;
       const isBlocked = fetchResult.status === 'blocked' || fetchResult.status === 'unsupported';
       const shouldPause = failureCount >= config.scheduler.maxConsecutiveFailuresBeforePause;
-      const status = shouldPause ? 'paused' : isBlocked ? 'blocked' : 'failed';
+      const status = paused || shouldPause ? 'paused' : isBlocked ? 'blocked' : 'failed';
       const snapshotId = saveSnapshot({
         monitorId,
         pageTitle: '',
@@ -194,7 +217,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     // ---- Clean + match section ----
     const cleaned = cleanPage(fetchResult.html, fetchResult.finalUrl);
-    const intent = parseIntentJson(monitor);
+    let intent = parseIntentJson(monitor);
     const previous = lastGoodSnapshot(monitorId);
     const baselineFacts: Fact[] = previous ? safeParseFacts(previous.extractedFacts) : [];
 
@@ -207,7 +230,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     if (!match || cleaned.sections.length === 0) {
       updateMonitor(monitorId, {
-        status: 'uncertain',
+        status: paused ? 'paused' : 'uncertain',
         failureCount: 0,
         lastCheckedAt: now,
         nextCheckAt,
@@ -252,7 +275,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     // ---- Low-confidence section match → uncertain, no confident alerts ----
     if (match.confidence < SECTION_MATCH_MIN_CONFIDENCE) {
       updateMonitor(monitorId, {
-        status: 'uncertain',
+        status: paused ? 'paused' : 'uncertain',
         failureCount: 0,
         lastCheckedAt: now,
         nextCheckAt,
@@ -272,7 +295,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     // ---- First check ever (baseline just saved at creation) ----
     if (!previous) {
       updateMonitor(monitorId, {
-        status: 'healthy',
+        status: paused ? 'paused' : 'healthy',
         failureCount: 0,
         lastCheckedAt: now,
         nextCheckAt,
@@ -288,7 +311,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     // ---- Nothing changed at all ----
     if (previous.contentHash === contentHash) {
       updateMonitor(monitorId, {
-        status: wasPaused ? 'paused' : 'healthy',
+        status: paused ? 'paused' : 'healthy',
         failureCount: 0,
         lastCheckedAt: now,
         nextCheckAt,
@@ -310,6 +333,10 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     for (const change of detected) {
       const meaning = await provider.compare({ change, intent, sectionHeading: match.section.heading });
+      // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
+      monitor = readMonitor(monitorId);
+      if (!monitor) return deletedOutcome();
+      intent = parseIntentJson(monitor);
       const intentResult = matchIntent(change, intent, match.section.heading);
       const qualifies = meaning.meaningful && intentResult.matched && intentResult.confidence >= monitor.relevanceThreshold - 0.15;
 
@@ -358,8 +385,10 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     const meaningfulMatched = alertsCreated > 0;
     const quietReport = meaningfulMatched ? null : buildQuietReport(savedChanges);
+    // No waits since the last re-read, so this is the current pause and frequency.
+    ({ paused, nextCheckAt } = scheduleAfterCheck(monitor));
     updateMonitor(monitorId, {
-      status: wasPaused ? 'paused' : meaningfulMatched ? 'changed' : 'healthy',
+      status: paused ? 'paused' : meaningfulMatched ? 'changed' : 'healthy',
       failureCount: 0,
       lastCheckedAt: now,
       nextCheckAt,
