@@ -1,6 +1,7 @@
 import { createApp } from './app.js';
 import { config, emailConfigured } from './config.js';
 import { getDb } from './db.js';
+import { oldDataNotice } from './lib/oldDataNotice.js';
 import { recoverStuckCheckingMonitors } from './lib/stuckChecks.js';
 import { setSelfOrigin } from './selfOrigin.js';
 import { startScheduler } from './scheduler.js';
@@ -23,4 +24,7 @@ const server = app.listen(config.port, () => {
   console.log(`PagePulse server running at http://127.0.0.1:${port}`);
   console.log(`Email notifications: ${emailConfigured() ? 'SMTP configured' : 'disabled (in-app alerts only)'}`);
   console.log('Note: scheduled checks run only while this server process is running.');
+  const { n } = getDb().prepare('SELECT COUNT(*) AS n FROM monitors').get() as { n: number };
+  const notice = oldDataNotice({ env: process.env, cwd: process.cwd(), dataDir: config.dataDir, monitorCount: n });
+  if (notice) console.warn(notice);
 });

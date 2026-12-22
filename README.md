@@ -223,7 +223,7 @@ Every variable is optional for core use. PagePulse does not read a `.env` file: 
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `PORT` | Server listen port | `3000` |
-| `DATA_DIR` | SQLite directory | `./data` |
+| `DATA_DIR` | SQLite directory | `data/` in the repo |
 | `PAGEPULSE_DB` | Override DB path (tests use `:memory:`) | unset |
 | `PAGEPULSE_DISABLE_SCHEDULER` | Disable cron when set to `1` | unset |
 | `SMTP_*` / `NOTIFY_EMAIL_TO` | Optional email delivery | disabled |
