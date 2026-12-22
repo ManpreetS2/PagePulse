@@ -6,6 +6,7 @@ import { getDb } from '../db.js';
 import type { CheckFrequency, CleanedPage, MonitorRow, ParsedIntent, TargetType } from '../types.js';
 import { fetchPage, type FetchResult } from './fetcher.js';
 import { cleanPage } from './cleaner.js';
+import { PageTooComplexToReadError } from './pageLimits.js';
 import { parseIntent } from './intent.js';
 import { rankSectionsForIntent, type RankedSection } from './sectionMatch.js';
 import { extractFacts, summarizeFacts } from './extract.js';
@@ -56,7 +57,20 @@ export async function previewUrl(url: string, userIntent: string): Promise<Previ
       items: NO_ITEMS
     };
   }
-  const page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+  let page: CleanedPage;
+  try {
+    page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+  } catch (err) {
+    if (!(err instanceof PageTooComplexToReadError)) throw err;
+    return {
+      fetch: { status: 'unsupported', httpStatus: fetchResult.httpStatus, finalUrl: fetchResult.finalUrl, details: err.message },
+      retrievalTime,
+      page: { title: '', finalUrl: fetchResult.finalUrl, sections: [], fullText: '' },
+      intent: parseIntent(userIntent),
+      ranked: [],
+      items: NO_ITEMS
+    };
+  }
   const intent = parseIntent(userIntent);
   const ranked = rankSectionsForIntent(page.sections, intent);
   return {
@@ -98,7 +112,13 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
       fetchResult.status
     );
   }
-  const page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+  let page: CleanedPage;
+  try {
+    page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+  } catch (err) {
+    if (err instanceof PageTooComplexToReadError) throw new MonitorCreationError(err.message, 'unsupported');
+    throw err;
+  }
   if (page.sections.length === 0) {
     throw new MonitorCreationError(
       'This page cannot be monitored: no readable text sections were found. PagePulse supports server-rendered pages with readable text (not script-only apps or file downloads).',

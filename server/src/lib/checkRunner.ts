@@ -12,9 +12,10 @@
  */
 import { getDb } from '../db.js';
 import { config } from '../config.js';
-import type { ChangeRow, CheckFrequency, Fact, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
+import type { ChangeRow, CheckFrequency, CleanedPage, Fact, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
 import { fetchPage } from './fetcher.js';
 import { cleanPage } from './cleaner.js';
+import { PageTooComplexToReadError } from './pageLimits.js';
 import { extractFacts, summarizeFacts } from './extract.js';
 import { matchSectionToBaseline, SECTION_MATCH_MIN_CONFIDENCE } from './sectionMatch.js';
 import { diffSectionText } from './diffEngine.js';
@@ -171,6 +172,8 @@ function finishUnchanged(
   });
 }
 
+const YIELD_EVERY = 200;
+
 /**
  * Run a full check for one monitor. Returns the outcome; never throws for
  * expected failures (they are recorded on the monitor instead).
@@ -197,6 +200,20 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
       if (fetchResult.status !== 'network_error' && fetchResult.status !== 'timeout') break;
       await new Promise((r) => setTimeout(r, 500 * Math.pow(2, attempt)));
       fetchResult = await fetchPage(monitor.url);
+    }
+
+    // A page too complex to clean has no readable sections. A confirmed item is
+    // still checked: it is read by its own parser, which stays fast.
+    let cleanedPage: CleanedPage | null = null;
+    let tooComplex: string | null = null;
+    if (fetchResult.status === 'ok') {
+      try {
+        cleanedPage = cleanPage(fetchResult.html, fetchResult.finalUrl);
+      } catch (err) {
+        if (!(err instanceof PageTooComplexToReadError)) throw err;
+        tooComplex = err.message;
+        cleanedPage = { title: '', finalUrl: fetchResult.finalUrl, sections: [], fullText: '' };
+      }
     }
 
     monitor = readMonitor(monitorId);
@@ -245,7 +262,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     }
 
     // ---- Clean + match section ----
-    const cleaned = cleanPage(fetchResult.html, fetchResult.finalUrl);
+    const cleaned = cleanedPage!;
     let intent = parseIntentJson(monitor);
     const previous = lastGoodSnapshot(monitorId);
     const baselineFacts: Fact[] = previous ? safeParseFacts(previous.extractedFacts) : [];
@@ -263,7 +280,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
         failureCount: 0,
         lastCheckedAt: now,
         nextCheckAt,
-        lastError: 'No readable sections were found on the page.',
+        lastError: tooComplex ?? 'No readable sections were found on the page.',
         lastFetchDurationMs: durationMs,
         lastCheckSummary: 'uncertain'
       });
@@ -276,13 +293,22 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
         normalizedText: '',
         extractedFacts: '[]',
         contentHash: sha256(cleaned.fullText),
-        fetchStatus: 'ok',
-        fetchDetails: 'Page fetched, but no readable sections were found.',
+        // Not 'ok' when refused, so it never becomes the version later checks compare with.
+        fetchStatus: tooComplex ? 'unsupported' : 'ok',
+        fetchDetails: tooComplex ?? 'Page fetched, but no readable sections were found.',
         sectionMatchConfidence: 0
       });
-      createNotification(monitorId, null, `Needs review: ${monitor.name}`, 'The page was fetched but PagePulse could not find readable sections to compare. Review the monitor.');
+      // A page that stays too complex is reported once, not at every check.
+      if (!tooComplex || monitor.lastError !== tooComplex) {
+        createNotification(
+          monitorId,
+          null,
+          `Needs review: ${monitor.name}`,
+          tooComplex ?? 'The page was fetched but PagePulse could not find readable sections to compare. Review the monitor.'
+        );
+      }
       const item = checkConfirmedItem(monitor, itemAtStart, fetchResult.html, previous?.id ?? snapshotId, snapshotId);
-      return emptyOutcome('uncertain', 'No readable sections found.', { snapshotId, ...item });
+      return emptyOutcome('uncertain', tooComplex ?? 'No readable sections found.', { snapshotId, ...item });
     }
 
     const sectionText = match.section.text;
@@ -364,12 +390,23 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     // table row). Alert once per unique (category, old, new) triple.
     const notified = new Set<string>();
 
-    for (const change of detected) {
-      const meaning = await provider.compare({ change, intent, sectionHeading: match.section.heading });
-      // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
-      monitor = readMonitor(monitorId);
-      if (!monitor) return deletedOutcome();
-      intent = parseIntentJson(monitor);
+    for (const [index, change] of detected.entries()) {
+      const pending = provider.compare({ change, intent, sectionHeading: match.section.heading });
+      let waited = pending instanceof Promise;
+      const meaning = await pending;
+      // A long page can produce thousands of changes: let other requests in.
+      if (index % YIELD_EVERY === YIELD_EVERY - 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        waited = true;
+      }
+      // Only after a real wait: the row holds the whole section text, and reading it
+      // for every change costs time in proportion to changes × page size.
+      if (waited) {
+        // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
+        monitor = readMonitor(monitorId);
+        if (!monitor) return deletedOutcome();
+        intent = parseIntentJson(monitor);
+      }
       const intentResult = matchIntent(change, intent, match.section.heading);
       // With a confirmed item, price alerts come only from that item.
       const otherPrice = Boolean(monitor.itemName) && isPagePriceChange(change);

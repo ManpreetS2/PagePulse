@@ -8,6 +8,10 @@ All notable changes to PagePulse are documented in this file.
 
 - **Confirm item and price** (#35) — pick the item name and price when creating a monitor, or later on its page. Price alerts then compare only those; anything uncertain shows "Needs a look" and sends no price alert. Adds five nullable columns to `monitors`.
 
+### Fixed
+
+- **Pages that stalled the server** (#39) — a page nested more than 150 deep, with more than 100,000 elements, or with more than 1,000 attributes on one tag is now refused with a message, at preview, create and check. Very long lines and pages where thousands of lines change are compared far faster. On a very large section (over 1,000 changed lines on each side), a changed line is only paired with lines near its own position.
+
 ## 1.1.1
 
 ### Security
