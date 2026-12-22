@@ -5,7 +5,8 @@
 import { getDb, getSetting, setSetting } from '../db.js';
 import { getSelfOrigin } from '../selfOrigin.js';
 import { createMonitor } from './monitorService.js';
-import { runCheck } from './checkRunner.js';
+import { runCheck, type CheckOutcome } from './checkRunner.js';
+import { HttpError } from '../routes/helpers.js';
 import { setActiveMutations } from '../lab/pages.js';
 import type { ChangeRow, MonitorRow } from '../types.js';
 
@@ -187,6 +188,15 @@ export async function startGuidedDemo(): Promise<DemoStepResult> {
   };
 }
 
+/** A demo step must not save its progress over a demo that was restarted meanwhile. */
+async function runDemoCheck(monitorId: number): Promise<CheckOutcome> {
+  const outcome = await runCheck(monitorId);
+  if (outcome.monitorDeleted) {
+    throw new HttpError(409, 'The demo was restarted or removed while this step ran.');
+  }
+  return outcome;
+}
+
 export async function continueGuidedDemo(): Promise<DemoStepResult> {
   const state = readState();
   const monitor = getMonitor(state.monitorId);
@@ -205,7 +215,7 @@ export async function continueGuidedDemo(): Promise<DemoStepResult> {
 
   if (state.step === 'baseline') {
     setActiveMutations(DEMO_PAGE_SLUG, ['reword-gpa']);
-    const outcome = await runCheck(monitor.id);
+    const outcome = await runDemoCheck(monitor.id);
     const next = writeState({
       ...state,
       step: 'reword',
@@ -232,7 +242,7 @@ export async function continueGuidedDemo(): Promise<DemoStepResult> {
 
   if (state.step === 'reword') {
     setActiveMutations(DEMO_PAGE_SLUG, ['reword-gpa', 'deadline-change', 'footer-year']);
-    const outcome = await runCheck(monitor.id);
+    const outcome = await runDemoCheck(monitor.id);
     const next = writeState({
       ...state,
       step: 'unrelated',
@@ -259,7 +269,7 @@ export async function continueGuidedDemo(): Promise<DemoStepResult> {
 
   // meaningful step
   setActiveMutations(DEMO_PAGE_SLUG, ['gpa-increase']);
-  const outcome = await runCheck(monitor.id);
+  const outcome = await runDemoCheck(monitor.id);
   const alertChange = outcome.changes.find((c) => c.intentMatched === 1) ?? null;
   const notif = alertChange
     ? (getDb()
