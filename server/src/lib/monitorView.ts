@@ -29,7 +29,8 @@ export function monitorWithExtras(m: MonitorRow) {
     nextCheckAt: m.nextCheckAt,
     lastCheckSummary: m.lastCheckSummary ?? 'never',
     failureCount: m.failureCount,
-    lastError: m.lastError
+    lastError: m.lastError,
+    itemProblem: m.itemProblem
   });
   const latestValue =
     facts.length > 0
@@ -53,18 +54,28 @@ export function monitorWithExtras(m: MonitorRow) {
     latestQuietReport = buildQuietReport(suppressed);
   }
 
+  // The locators are internal; the client gets the name, the price and any problem.
+  const { itemName, itemNameLocator: _n, itemPriceLocator: _p, itemPrice, itemProblem, ...row } = m;
+  const item = itemName
+    ? { name: itemName, price: safeJson(itemPrice ?? '', { text: '' }).text, problem: itemProblem }
+    : null;
+
+  // With a confirmed item, only its own price is "the value": other numbers on the page are not.
+  const currentValue = item ? (item.problem ? null : item.price) : latestValue || null;
+
   return {
-    ...m,
+    ...row,
+    item,
     intent: safeJson(m.intentJson, parseIntent(m.userIntent)),
     versionCount: versions.c,
     meaningfulChangeCount: meaningfulChanges.c,
     unreadCount: unread.c,
     confidence: latest?.sectionMatchConfidence ?? 1,
-    currentSummary: latestValue || m.extractedTargetDescription,
+    currentSummary: item ? (currentValue ?? 'Needs a look') : latestValue || m.extractedTargetDescription,
     health,
     lastFetchDurationMs: m.lastFetchDurationMs ?? null,
     monitoredSection: latest?.sectionHeading || m.selectedSectionHeading,
-    latestExtractedValue: latestValue || null,
+    latestExtractedValue: currentValue,
     lastSuccessfulCheckAt: latest?.retrievalTime ?? m.lastCheckedAt,
     latestQuietReport
   };

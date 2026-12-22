@@ -5,6 +5,7 @@ import {
   ThumbsDown, ThumbsUp, Trash2, Zap
 } from 'lucide-react';
 import { ApiError, del, formatApiError, get, patch, post } from '../lib/api';
+import { ItemPanel } from '../components/ItemPanel';
 import type { Change, CheckFrequency, CheckOutcome, Monitor, Snapshot } from '../lib/types';
 import { CATEGORY_LABELS, FIELD_LABELS, FREQUENCY_LABELS, TRIGGER_LABELS, formatDateTime, formatRelative, percent } from '../lib/format';
 import { Button, Card, ConfidenceMeter, ConfirmDialog, EmptyState, ErrorBanner, EvidenceCompare, HealthBadge, Modal, PageSpinner, QuietReportPanel, StatusBadge } from '../components/ui';
@@ -134,7 +135,8 @@ export default function MonitorDetail() {
   if (!monitor) return error ? <ErrorBanner message={error} /> : <PageSpinner label="Loading monitor…" />;
 
   const intent = monitor.intent;
-  const latestFacts = monitor.latestSnapshot?.extractedFacts ?? [];
+  // With a confirmed item, other prices on the page are not listed as current values.
+  const latestFacts = (monitor.latestSnapshot?.extractedFacts ?? []).filter((f) => !monitor.item || f.type !== 'price');
 
   return (
     <div className="space-y-6">
@@ -209,6 +211,15 @@ export default function MonitorDetail() {
       {monitor.latestQuietReport && (
         <QuietReportPanel report={monitor.latestQuietReport} />
       )}
+
+      <ItemPanel
+        key={monitor.id}
+        monitor={monitor}
+        onSaved={async (message) => {
+          setStatusMessage(message);
+          await load();
+        }}
+      />
 
       {/* Info cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

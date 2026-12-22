@@ -11,6 +11,7 @@ import { rankSectionsForIntent, type RankedSection } from './sectionMatch.js';
 import { extractFacts, summarizeFacts } from './extract.js';
 import { computeNextCheck } from './checkRunner.js';
 import { sha256 } from './textUtils.js';
+import { confirmItem, findItemCandidates, ItemSelectionError, type ItemCandidates, type ItemColumns } from './item.js';
 
 export class MonitorCreationError extends Error {
   constructor(message: string, public readonly fetchStatus: string) {
@@ -25,6 +26,20 @@ export interface PreviewResult {
   page: CleanedPage;
   intent: ParsedIntent;
   ranked: Array<Pick<RankedSection, 'index' | 'confidence' | 'reason'>>;
+  /** Names and prices the user can confirm; empty when the page shows no price. */
+  items: ItemCandidates;
+}
+
+const NO_ITEMS: ItemCandidates = { names: [], prices: [], cut: false };
+
+/** Item detection is optional: a page it cannot read can still be monitored. */
+export function itemCandidates(html: string): ItemCandidates {
+  try {
+    return findItemCandidates(html);
+  } catch (err) {
+    console.error('[item] could not list candidates:', err);
+    return NO_ITEMS;
+  }
 }
 
 /** Step 2 + 3 of the wizard: fetch, clean, and rank sections for the intent. */
@@ -37,7 +52,8 @@ export async function previewUrl(url: string, userIntent: string): Promise<Previ
       retrievalTime,
       page: { title: '', finalUrl: fetchResult.finalUrl, sections: [], fullText: '' },
       intent: parseIntent(userIntent),
-      ranked: []
+      ranked: [],
+      items: NO_ITEMS
     };
   }
   const page = cleanPage(fetchResult.html, fetchResult.finalUrl);
@@ -48,7 +64,8 @@ export async function previewUrl(url: string, userIntent: string): Promise<Previ
     retrievalTime,
     page,
     intent,
-    ranked: ranked.map(({ index, confidence, reason }) => ({ index, confidence, reason }))
+    ranked: ranked.map(({ index, confidence, reason }) => ({ index, confidence, reason })),
+    items: itemCandidates(fetchResult.html)
   };
 }
 
@@ -62,6 +79,8 @@ export interface CreateMonitorInput {
   /** Fallback section index when headings are ambiguous. */
   sectionIndex?: number;
   relevanceThreshold?: number;
+  /** The confirmed name and price, by candidate id. Omitted when skipped. */
+  item?: { nameId: string; priceId: string };
   /** User-reviewed structured interpretation overrides. */
   intentOverrides?: Partial<Pick<ParsedIntent, 'field' | 'variant' | 'trigger' | 'subject' | 'keywords'>>;
 }
@@ -88,6 +107,16 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
   }
 
   const intent = applyOverrides(parseIntent(input.userIntent), input.intentOverrides);
+
+  let item: ItemColumns | null = null;
+  if (input.item) {
+    try {
+      item = confirmItem(fetchResult.html, input.item);
+    } catch (err) {
+      if (err instanceof ItemSelectionError) throw new MonitorCreationError(err.message, 'item');
+      throw err;
+    }
+  }
 
   // Section selection: explicit heading → explicit index → best-ranked.
   let sectionIdx = -1;
@@ -130,6 +159,8 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
   const monitorId = Number(result.lastInsertRowid);
   db.prepare("UPDATE monitors SET lastCheckSummary = 'baseline', lastFetchDurationMs = ? WHERE id = ?").run(0, monitorId);
 
+  if (item) saveItem(monitorId, item);
+
   db.prepare(
     `INSERT INTO snapshots (monitorId, retrievalTime, pageTitle, finalUrl, sectionHeading, cleanedSectionText,
       normalizedText, extractedFacts, contentHash, fetchStatus, fetchDetails, sectionMatchConfidence)
@@ -148,6 +179,18 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
   );
 
   return db.prepare('SELECT * FROM monitors WHERE id = ?').get(monitorId) as MonitorRow;
+}
+
+/** Save (or with null, forget) the confirmed item and clear any "needs a look". */
+export function saveItem(monitorId: number, item: ItemColumns | null): void {
+  getDb()
+    .prepare(
+      `UPDATE monitors SET itemName = ?, itemNameLocator = ?, itemPriceLocator = ?, itemPrice = ?,
+         status = CASE WHEN itemProblem IS NOT NULL AND status = 'uncertain' THEN 'healthy' ELSE status END,
+         lastCheckSummary = CASE WHEN itemProblem IS NOT NULL AND lastCheckSummary = 'uncertain' THEN 'no_change' ELSE lastCheckSummary END,
+         itemProblem = NULL, updatedAt = datetime('now') WHERE id = ?`
+    )
+    .run(item?.itemName ?? null, item?.itemNameLocator ?? null, item?.itemPriceLocator ?? null, item?.itemPrice ?? null, monitorId);
 }
 
 export function applyOverrides(intent: ParsedIntent, overrides?: CreateMonitorInput['intentOverrides']): ParsedIntent {

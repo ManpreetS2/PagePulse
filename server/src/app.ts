@@ -46,7 +46,7 @@ export function isExpensiveApiRequest(req: Request): boolean {
     path === '/demo/start' ||
     path === '/demo/continue' ||
     path === '/samples/load' ||
-    /^\/monitors\/\d+\/check$/.test(path)
+    /^\/monitors\/\d+\/(check|item|item\/candidates)$/.test(path)
   );
 }
 

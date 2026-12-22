@@ -2,6 +2,12 @@
 
 All notable changes to PagePulse are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Confirm item and price** (#35) — pick the item name and price when creating a monitor, or later on its page. Price alerts then compare only those; anything uncertain shows "Needs a look" and sends no price alert. Adds five nullable columns to `monitors`.
+
 ## 1.1.1
 
 ### Security
