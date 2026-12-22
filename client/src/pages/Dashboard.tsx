@@ -199,7 +199,7 @@ export default function Dashboard() {
                       )}
                     </div>
                     {m.health?.description && (
-                      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{m.health.description}</p>
+                      <p className="break-words mt-1 text-xs text-zinc-500 dark:text-zinc-400">{m.health.description}</p>
                     )}
                     <p className="mt-0.5 truncate text-sm text-zinc-500 dark:text-zinc-400">
                       {hostname(m.url)} · “{m.userIntent}”
@@ -210,7 +210,7 @@ export default function Dashboard() {
                       </p>
                     )}
                     {m.lastError && m.status !== 'healthy' && m.status !== 'changed' && (
-                      <p className="mt-1 text-sm text-amber-700 dark:text-amber-400">{m.lastError}</p>
+                      <p className="break-words mt-1 text-sm text-amber-700 dark:text-amber-400">{m.lastError}</p>
                     )}
                     <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
                       <div>

@@ -165,7 +165,7 @@ export default function MonitorDetail() {
             )}
           </div>
           {monitor.health?.description && (
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{monitor.health.description}</p>
+            <p className="break-words mt-1 text-sm text-zinc-500 dark:text-zinc-400">{monitor.health.description}</p>
           )}
           <a
             href={monitor.url}
@@ -178,7 +178,7 @@ export default function MonitorDetail() {
           </a>
           <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">“{monitor.userIntent}”</p>
           {monitor.lastError && monitor.status !== 'healthy' && monitor.status !== 'changed' && (
-            <p className="mt-1 text-sm text-amber-700 dark:text-amber-400">{monitor.lastError}</p>
+            <p className="break-words mt-1 text-sm text-amber-700 dark:text-amber-400">{monitor.lastError}</p>
           )}
         </div>
         <div className="flex flex-wrap gap-1.5">
