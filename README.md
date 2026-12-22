@@ -81,6 +81,14 @@ Also shown: last successful check, next check, fetch duration, monitored section
 4. **Baseline confirmation** — selected content, detected category, extracted values, editable intent fields.
 5. **Save** — choose frequency (15 min / hourly / 6 hours / daily / manual only) and store the baseline snapshot.
 
+## Confirm item and price
+
+When a page shows prices, PagePulse offers the item names and prices it found. Pick the right pair, or skip. An existing monitor has **Confirm item and price** on its page.
+
+For a confirmed monitor, price alerts compare only that name and price; other page changes are reported as before. If the name or price cannot be found again with certainty (renamed, moved somewhere ambiguous, another currency, a second price beside it, no price), the monitor shows **Needs a look** and sends no price alert. Confirm again to continue.
+
+Limit: the name is what identifies the item. If a different product is put under the same name (only the picture, link or a hidden attribute changes), PagePulse cannot tell. For sizes or colours under one product name, confirm the selected option as the name.
+
 ## Meaningful Change Detection
 
 PagePulse does not rely on a giant raw text diff. It pairs sentences, extracts typed facts, and categorizes changes such as value increase/decrease, date moved earlier/later, became available/unavailable, requirement tightened/relaxed, location changed, and general text change.

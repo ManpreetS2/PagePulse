@@ -133,6 +133,10 @@ function migrateSchema(database: Database.Database): void {
   if (!names.has('lastFetchDurationMs')) {
     database.exec('ALTER TABLE monitors ADD COLUMN lastFetchDurationMs INTEGER');
   }
+  // The confirmed item (all null until the user confirms one).
+  for (const column of ['itemName', 'itemNameLocator', 'itemPriceLocator', 'itemPrice', 'itemProblem']) {
+    if (!names.has(column)) database.exec(`ALTER TABLE monitors ADD COLUMN ${column} TEXT`);
+  }
   if (!names.has('lastCheckSummary')) {
     database.exec("ALTER TABLE monitors ADD COLUMN lastCheckSummary TEXT NOT NULL DEFAULT 'never'");
   }

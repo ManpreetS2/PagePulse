@@ -29,7 +29,8 @@ export function monitorWithExtras(m: MonitorRow) {
     nextCheckAt: m.nextCheckAt,
     lastCheckSummary: m.lastCheckSummary ?? 'never',
     failureCount: m.failureCount,
-    lastError: m.lastError
+    lastError: m.lastError,
+    itemProblem: m.itemProblem
   });
   const latestValue =
     facts.length > 0
@@ -53,8 +54,15 @@ export function monitorWithExtras(m: MonitorRow) {
     latestQuietReport = buildQuietReport(suppressed);
   }
 
+  // The locators are internal; the client gets the name, the price and any problem.
+  const { itemName, itemNameLocator: _n, itemPriceLocator: _p, itemPrice, itemProblem, ...row } = m;
+  const item = itemName
+    ? { name: itemName, price: safeJson(itemPrice ?? '', { text: '' }).text, problem: itemProblem }
+    : null;
+
   return {
-    ...m,
+    ...row,
+    item,
     intent: safeJson(m.intentJson, parseIntent(m.userIntent)),
     versionCount: versions.c,
     meaningfulChangeCount: meaningfulChanges.c,

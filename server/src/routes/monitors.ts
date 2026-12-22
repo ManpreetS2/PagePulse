@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db.js';
 import type { ChangeRow, MonitorRow, SnapshotRow } from '../types.js';
-import { createMonitor, MonitorCreationError, previewUrl, applyOverrides } from '../lib/monitorService.js';
+import { createMonitor, MonitorCreationError, previewUrl, applyOverrides, itemCandidates, saveItem } from '../lib/monitorService.js';
+import { confirmItem, ItemSelectionError } from '../lib/item.js';
+import { fetchPage } from '../lib/fetcher.js';
 import { runCheck, computeNextCheck, isMonitorCheckRunning } from '../lib/checkRunner.js';
 import { diffSectionText } from '../lib/diffEngine.js';
 import { getComparisonProvider } from '../lib/meaning.js';
@@ -32,6 +34,8 @@ const previewSchema = z.object({
   userIntent: z.string().trim().min(3).max(500)
 });
 
+const itemSchema = z.object({ nameId: z.string().max(40), priceId: z.string().max(40) });
+
 const createSchema = z.object({
   name: z.string().trim().min(1).max(120),
   url: z.string().trim().min(1).max(2000),
@@ -40,6 +44,7 @@ const createSchema = z.object({
   sectionHeading: z.string().max(300).optional(),
   sectionIndex: z.number().int().min(0).max(500).optional(),
   relevanceThreshold: z.number().min(0.2).max(0.9).optional(),
+  item: itemSchema.optional(),
   intentOverrides: intentOverridesSchema
 });
 
@@ -173,6 +178,46 @@ router.post('/monitors/:id/resume', (req, res) => {
       "UPDATE monitors SET status = 'healthy', failureCount = 0, lastError = NULL, nextCheckAt = ?, updatedAt = datetime('now') WHERE id = ?"
     )
     .run(computeNextCheck(monitor.checkFrequency), monitor.id);
+  res.json(monitorWithExtras(requireMonitor(monitor.id)));
+});
+
+/* ---- Confirm item and price ---- */
+
+/** Fetch with the same guard and limits as a check. */
+async function fetchForItem(monitor: MonitorRow): Promise<string> {
+  const result = await fetchPage(monitor.url);
+  if (result.status !== 'ok') throw new HttpError(422, `The page could not be read: ${result.details}`);
+  return result.html;
+}
+
+router.post(
+  '/monitors/:id/item/candidates',
+  asyncHandler(async (req, res) => {
+    const monitor = requireMonitor(idParam(req.params.id!));
+    res.json(itemCandidates(await fetchForItem(monitor)));
+  })
+);
+
+router.post(
+  '/monitors/:id/item',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id!);
+    const choice = itemSchema.parse(req.body);
+    const html = await fetchForItem(requireMonitor(id));
+    requireMonitor(id); // It may have been deleted while the page was fetched.
+    try {
+      saveItem(id, confirmItem(html, choice));
+    } catch (err) {
+      if (err instanceof ItemSelectionError) throw new HttpError(422, err.message);
+      throw err;
+    }
+    res.json(monitorWithExtras(requireMonitor(id)));
+  })
+);
+
+router.delete('/monitors/:id/item', (req, res) => {
+  const monitor = requireMonitor(idParam(req.params.id!));
+  saveItem(monitor.id, null);
   res.json(monitorWithExtras(requireMonitor(monitor.id)));
 });
 

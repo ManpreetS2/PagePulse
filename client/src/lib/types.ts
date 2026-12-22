@@ -35,7 +35,23 @@ export interface Section {
   lines: string[];
 }
 
+export interface ItemCandidate {
+  id: string;
+  text: string;
+  context: string;
+}
+export interface ItemCandidates {
+  names: ItemCandidate[];
+  prices: ItemCandidate[];
+}
+export interface ItemChoice {
+  nameId: string;
+  priceId: string;
+}
+
 export interface Monitor {
+  /** The confirmed item, or null until the user confirms one. */
+  item: { name: string; price: string; problem: string | null } | null;
   id: number;
   name: string;
   url: string;
@@ -148,6 +164,7 @@ export interface PreviewResult {
   page: { title: string; finalUrl: string; sections: Section[]; fullText: string };
   intent: ParsedIntent;
   ranked: Array<{ index: number; confidence: number; reason: string }>;
+  items: ItemCandidates;
 }
 
 export interface CheckOutcome {

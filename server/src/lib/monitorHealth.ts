@@ -43,6 +43,7 @@ export function deriveMonitorHealth(input: {
   lastCheckSummary: string | null;
   failureCount: number;
   lastError: string | null;
+  itemProblem?: string | null;
 }): MonitorHealthView {
   const summary = (input.lastCheckSummary as LastCheckSummary) || 'never';
   const dueSoon =
@@ -76,6 +77,15 @@ export function deriveMonitorHealth(input: {
       description:
         input.lastError ||
         `The last check failed${input.failureCount > 0 ? ` (${input.failureCount} consecutive failure${input.failureCount === 1 ? '' : 's'})` : ''}.`,
+      dueSoon: false,
+      lastCheckSummary: summary
+    };
+  }
+  if (input.itemProblem && input.status !== 'paused') {
+    return {
+      displayStatus: 'uncertain',
+      label: 'Needs a look',
+      description: input.itemProblem,
       dueSoon: false,
       lastCheckSummary: summary
     };

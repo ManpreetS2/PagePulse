@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, Globe, ListChecks, Save, ScanSearch, Sparkles } from 'lucide-react';
 import { get, post } from '../lib/api';
-import type { CheckFrequency, IntentTrigger, Monitor, PreviewResult, TargetType } from '../lib/types';
+import { ItemPicker } from '../components/ItemPicker';
+import type { CheckFrequency, IntentTrigger, ItemChoice, Monitor, PreviewResult, TargetType } from '../lib/types';
 import { FIELD_LABELS, FREQUENCY_LABELS, TRIGGER_LABELS, formatDateTime, percent } from '../lib/format';
 import { Button, Card, ConfidenceMeter, ErrorBanner } from '../components/ui';
 
@@ -33,6 +34,9 @@ export default function CreateMonitor() {
   const [sectionIndex, setSectionIndex] = useState<number | null>(null);
   const [showAllSections, setShowAllSections] = useState(false);
 
+  // Optional item and price (step 2); both empty means skipped.
+  const [item, setItem] = useState<ItemChoice>({ nameId: '', priceId: '' });
+
   // Step 4 overrides
   const [field, setField] = useState<TargetType>('general');
   const [trigger, setTrigger] = useState<IntentTrigger>('any_change');
@@ -53,6 +57,7 @@ export default function CreateMonitor() {
     try {
       const result = await post<PreviewResult>('/api/preview', { url, userIntent: intentText });
       setPreview(result);
+      setItem({ nameId: '', priceId: '' });
       if (result.fetch.status !== 'ok') {
         const detail = result.fetch.details || 'Unknown fetch problem.';
         const guidance =
@@ -101,6 +106,7 @@ export default function CreateMonitor() {
         checkFrequency: frequency,
         sectionHeading: section?.heading,
         sectionIndex,
+        item: item.nameId && item.priceId ? item : undefined,
         intentOverrides: {
           field,
           trigger,
@@ -120,6 +126,10 @@ export default function CreateMonitor() {
     [preview, sectionIndex]
   );
   const topCandidates = useMemo(() => (preview ? preview.ranked.slice(0, 3) : []), [preview]);
+
+  const itemName = preview?.items.names.find((c) => c.id === item.nameId)?.text;
+  const itemPrice = preview?.items.prices.find((c) => c.id === item.priceId)?.text;
+  const itemHalfPicked = Boolean(item.nameId) !== Boolean(item.priceId);
 
   const canContinueStep1 = url.trim().length > 3 && name.trim().length > 0 && intentText.trim().length >= 3;
 
@@ -266,12 +276,36 @@ export default function CreateMonitor() {
                   </div>
                 ))}
               </div>
+              {preview.items.prices.length > 0 && (
+                <div className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">Confirm item and price (optional)</h3>
+                    <Button
+                      onClick={() => {
+                        setItem({ nameId: '', priceId: '' });
+                        setStep(2);
+                      }}
+                    >
+                      Skip — not about a price
+                    </Button>
+                  </div>
+                  <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                    If you are watching a price, pick the item and its price. Price alerts will compare only those.
+                  </p>
+                  <ItemPicker items={preview.items} value={item} onChange={setItem} />
+                  {itemHalfPicked && (
+                    <p className="text-sm text-amber-700 dark:text-amber-400" role="status">
+                      Pick both a name and a price, or skip.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="flex justify-between">
                 <Button onClick={() => setStep(0)}>
                   <ArrowLeft className="h-4 w-4" aria-hidden />
                   Back
                 </Button>
-                <Button variant="primary" onClick={() => setStep(2)}>
+                <Button variant="primary" onClick={() => setStep(2)} disabled={itemHalfPicked}>
                   Choose section
                   <ArrowRight className="h-4 w-4" aria-hidden />
                 </Button>
@@ -472,6 +506,11 @@ export default function CreateMonitor() {
               <span className="font-medium">{name}</span> will watch the “{selectedSection.heading}” section of{' '}
               <span className="break-all text-zinc-500 dark:text-zinc-400">{preview.fetch.finalUrl}</span> and alert you for: “{intentText}”.
             </p>
+            {itemName && itemPrice && (
+              <p className="mt-2 break-words">
+                Price alerts will compare only <span className="font-medium">{itemName}</span> at <span className="font-medium">{itemPrice}</span>.
+              </p>
+            )}
             <div className="mt-2">
               <ConfidenceMeter value={topCandidates.find((c) => c.index === sectionIndex)?.confidence ?? 0} label="Section relevance confidence" />
             </div>

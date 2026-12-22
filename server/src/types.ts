@@ -149,6 +149,13 @@ export interface MonitorRow {
   lastCheckSummary: string;
   createdAt: string;
   updatedAt: string;
+  /** The item the user confirmed; all null until then. See lib/item.ts. */
+  itemName: string | null;
+  itemNameLocator: string | null;
+  itemPriceLocator: string | null;
+  itemPrice: string | null;
+  /** Why the confirmed item "needs a look", or null. */
+  itemProblem: string | null;
 }
 
 export interface SnapshotRow {
