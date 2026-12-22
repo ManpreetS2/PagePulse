@@ -109,10 +109,13 @@ export function sentenceSimilarity(a: string, b: string): number {
 }
 
 /** Character 4-gram fingerprint similarity — robust to rewording of headings. */
-export function shingleSimilarity(a: string, b: string, n = 4): number {
-  const sa = shingles(normalize(a), n);
-  const sb = shingles(normalize(b), n);
-  return jaccard(sa, sb);
+export function shingleSimilarity(a: string, b: string): number {
+  return jaccard(fingerprint(a), fingerprint(b));
+}
+
+/** The character 4-grams of a text, built once when it is compared many times. */
+export function fingerprint(text: string): Set<string> {
+  return shingles(normalize(text), 4);
 }
 
 function shingles(text: string, n: number): Set<string> {

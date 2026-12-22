@@ -5,7 +5,10 @@ import supertest from 'supertest';
 import { cleanPage } from '../src/lib/cleaner.js';
 import { diffSectionText } from '../src/lib/diffEngine.js';
 import { extractFacts } from '../src/lib/extract.js';
-import { sentenceSimilarity } from '../src/lib/textUtils.js';
+import { containment, sentenceSimilarity, shingleSimilarity, stemmedSet } from '../src/lib/textUtils.js';
+import { matchSectionToBaseline, rankSectionsForIntent } from '../src/lib/sectionMatch.js';
+import { parseIntent } from '../src/lib/intent.js';
+import type { Fact, Section } from '../src/types.js';
 
 process.env.PAGEPULSE_DB = ':memory:';
 process.env.NODE_ENV = 'test';
@@ -215,9 +218,6 @@ describe('comparing versions of a long page', () => {
       expect(res.body.monitor.latestQuietReport).toBeNull();
       const notes = (await request.get('/api/notifications')).body as Array<{ message: string }>;
       expect(notes.filter((n) => /could not compare/i.test(n.message))).toHaveLength(1);
-      // Asking again must not turn into "no changes": the new page was never compared.
-      expect((await check()).body.status).toBe('uncertain');
-      expect((await request.get('/api/notifications')).body).toHaveLength(notes.length);
       const versions = (await request.get(`/api/monitors/${id}/snapshots`)).body as Array<{ id: number }>;
       const compare = await request.get(`/api/monitors/${id}/compare?old=${versions.at(-1)!.id}&new=${versions[0]!.id}`);
       expect(compare.status).toBe(422);
@@ -226,6 +226,30 @@ describe('comparing versions of a long page', () => {
       config.clean.timeoutMs = timeoutMs;
     }
   }, 90_000);
+
+  it('after failing twice, takes the new version, says what was missed, and alerts again', async () => {
+    const { timeoutMs } = config.clean;
+    const { request, check } = await watch(prices(16_000, 1, 500));
+    const messages = async () =>
+      ((await request.get('/api/notifications')).body as Array<{ message: string }>).map((n) => n.message);
+    config.clean.timeoutMs = 6_000;
+    try {
+      web.html = prices(16_000, 2, 500);
+      expect((await check()).body.status).toBe('uncertain');
+      const second = (await check()).body;
+      expect(second.status).toBe('uncertain');
+      expect(second.monitor.status).toBe('uncertain');
+      expect(second.monitor.latestQuietReport).toBeNull();
+      expect(second.message).toMatch(/not compared.*may have been missed/i);
+      expect((await messages()).filter((m) => /not compared.*may have been missed/i.test(m))).toHaveLength(1);
+      web.html = prices(16_000, 2, 300);
+      const later = (await check()).body;
+      expect(later.status).toBe('changed');
+      expect(later.alertsCreated).toBe(1);
+    } finally {
+      config.clean.timeoutMs = timeoutMs;
+    }
+  }, 120_000);
 
   const lines = (price: number) =>
     doc(`<h1>Fees</h1>${['Adult', 'Child', 'Senior'].map((n, i) => `<p>${n} ticket price is $${price + i}.00 today.</p>`).join('')}`);
@@ -291,6 +315,114 @@ describe('pairing edited lines', () => {
       expect([...new Set(paired)].sort()).toEqual([...new Set(plain(olds, news))].sort());
     }
   });
+});
+
+describe('finding the watched section', () => {
+  const intent = parseIntent('Alert me if the price changes');
+  const section = (heading: string, text: string, trail: string[] = []): Section => ({
+    heading, level: 2, trail, lines: text.split('\n'), text
+  });
+
+  /** The scoring written out plainly, rebuilding everything for every section. */
+  const plain = (sections: Section[], baseline: { heading: string; text: string; facts: Fact[] }) => {
+    const values = new Set(baseline.facts.map((f) => `${f.type}:${f.value}`));
+    return sections.map((s) => {
+      const heading = Math.max(sentenceSimilarity(s.heading, baseline.heading), shingleSimilarity(s.heading, baseline.heading));
+      const now = new Set(extractFacts(s.text).map((f) => `${f.type}:${f.value}`));
+      return (
+        heading * 0.3 +
+        shingleSimilarity(s.text, baseline.text) * 0.35 +
+        containment(stemmedSet(intent.raw), stemmedSet(`${s.heading} ${s.text}`)) * 0.15 +
+        (values.size > 0 ? containment(values, now) * 0.15 : 0) +
+        Math.min(sentenceSimilarity(s.trail.join(' '), baseline.heading), 0.5) * 0.1
+      );
+    });
+  };
+
+  it('scores sections exactly as the plain calculation does', () => {
+    let seed = 11;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const words = ['price', 'fee', 'adult', 'ticket', '$5.00', '$9.00', 'June 1, 2026', 'in stock', 'a', 'hall'];
+    const phrase = (n: number) => Array.from({ length: random(n) }, () => words[random(words.length)]).join(' ');
+    for (let round = 0; round < 150; round++) {
+      const sections = Array.from({ length: 1 + random(8) }, () => section(phrase(4), phrase(30), [phrase(3)]));
+      const baseline = { heading: phrase(4), text: phrase(30), facts: extractFacts(phrase(random(2) ? 4 : 30)) };
+      const scores = plain(sections, baseline);
+      const match = matchSectionToBaseline(sections, { ...baseline, intent })!;
+      const best = Math.max(...scores);
+      const rest = [...scores].sort((a, b) => b - a);
+      const margin = rest.length > 1 ? Math.min(1, (rest[0]! - rest[1]!) * 2 + 0.5) : 1;
+      expect(match.index).toBe(scores.indexOf(best));
+      expect(match.confidence).toBe(Math.min(1, best) * (0.7 + 0.3 * margin));
+      expect(match.alternatives.map((a) => a.confidence)).toEqual(rest.slice(1, 4).map((v) => Math.min(1, v)));
+    }
+  });
+
+  it('does not slow down with a long heading above many sections', () => {
+    const heading = 'price list '.repeat(9_000);
+    const sections = Array.from({ length: 4_000 }, (_, i) => section(`Note ${i}`, `Remark ${i}.`, [heading]));
+    const start = Date.now();
+    matchSectionToBaseline(sections, { heading: 'Note 3', text: 'Remark 3.', facts: [], intent });
+    rankSectionsForIntent(sections, intent);
+    expect(Date.now() - start).toBeLessThan(4_000);
+  }, 200_000);
+
+  it('ranks each section the same whether or not others share its heading trail', () => {
+    const trails = [['Fees'], ['Fees', 'Adult price'], ['Hall']];
+    const sections = Array.from({ length: 30 }, (_, i) => section(`Note ${i % 4}`, 'The price is $5.00 today.', trails[i % 3]!));
+    for (const ranked of rankSectionsForIntent(sections, intent)) {
+      expect(ranked.score).toBe(rankSectionsForIntent([ranked.section], intent)[0]!.score);
+    }
+  });
+
+  it('does not slow down with many sections beside a long saved one', () => {
+    const long = many(6_000, (i) => `Model ${i} costs $${i}.00 and ships from depot ${i * 7}.\n`);
+    const sections = [section('Price list', long), ...Array.from({ length: 4_000 }, (_, i) => section(`Note ${i}`, `Remark ${i}.`))];
+    const start = Date.now();
+    const match = matchSectionToBaseline(sections, { heading: 'Price list', text: long, facts: extractFacts(long), intent });
+    expect(match!.index).toBe(0);
+    expect(Date.now() - start).toBeLessThan(4_000);
+  }, 200_000);
+});
+
+describe('the limit settings', () => {
+  it.each(['', ' ', '30s', '1GB', '0', '-5', 'Infinity', 'NaN'])('falls back to the default for "%s"', async (value) => {
+    vi.stubEnv('PAGEPULSE_CLEAN_TIMEOUT_MS', value);
+    vi.stubEnv('PAGEPULSE_CLEAN_MEMORY_MB', value);
+    vi.resetModules();
+    try {
+      const fresh = await import('../src/config.js');
+      expect(fresh.config.clean).toEqual({ timeoutMs: 30_000, maxMemoryMb: 1024 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('takes a positive number, and no timer longer than Node can hold', async () => {
+    vi.stubEnv('PAGEPULSE_CLEAN_TIMEOUT_MS', '1e12');
+    vi.stubEnv('PAGEPULSE_CLEAN_MEMORY_MB', '2048');
+    vi.resetModules();
+    try {
+      const fresh = await import('../src/config.js');
+      expect(fresh.config.clean).toEqual({ timeoutMs: 2_147_483_647, maxMemoryMb: 2048 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('a long heading above many sections', () => {
+  it('is not copied once for every section on the way back from the worker', async () => {
+    const html = doc(
+      `<h1>Shop</h1><h2>${'price list '.repeat(30_000)}</h2>${many(2_000, (i) => `<h3>Note ${i}</h3><p>Remark ${i} about it.</p>`)}`
+    );
+    config.clean.timeoutMs = 30_000;
+    const before = process.memoryUsage().rss;
+    const page = await cleanPageSafely(html, url);
+    // 2,000 copies of a 330 KB heading would be 660 MB.
+    expect(process.memoryUsage().rss - before).toBeLessThan(300 * 1024 * 1024);
+    expect(page).toEqual(cleanPage(html, url));
+  }, 60_000);
 });
 
 describe('memory left over from earlier pages', () => {

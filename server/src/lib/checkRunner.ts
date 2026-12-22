@@ -114,6 +114,18 @@ function lastGoodSnapshot(monitorId: number): SnapshotRow | undefined {
     .get(monitorId) as SnapshotRow | undefined;
 }
 
+/** Was a comparison with this version already given up on? */
+function failedComparisonSince(monitorId: number, snapshotId: number): boolean {
+  return Boolean(
+    getDb()
+      .prepare(
+        `SELECT 1 FROM snapshots WHERE monitorId = ? AND id > ? AND fetchStatus = 'unsupported'
+         AND fetchDetails LIKE 'PagePulse could not compare%' LIMIT 1`
+      )
+      .get(monitorId, snapshotId)
+  );
+}
+
 function saveSnapshot(s: Omit<SnapshotRow, 'id' | 'retrievalTime'>): number {
   const result = getDb()
     .prepare(
@@ -398,10 +410,15 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     if (notCompared) {
       const current = monitor;
-      const message = notCompared;
+      // Once may be bad luck, so the old version is kept. Twice, and keeping it
+      // would stop all alerts, so move on and say what was skipped.
+      const again = failedComparisonSince(monitorId, previous.id);
+      const message = again
+        ? `${notCompared} This happened twice in a row, so PagePulse now compares with the current version. Changes between the two versions were not compared and may have been missed.`
+        : notCompared;
       return db.transaction(() => {
-        // Not 'ok': the next check must compare with the last version that was compared.
-        const snapshotId = saveSnapshot({ ...snapshot, fetchStatus: 'unsupported', fetchDetails: message });
+        // Not 'ok' the first time: the next check compares with the old version again.
+        const snapshotId = saveSnapshot(again ? snapshot : { ...snapshot, fetchStatus: 'unsupported', fetchDetails: message });
         const schedule = scheduleAfterCheck(current);
         updateMonitor(monitorId, {
           status: schedule.paused ? 'paused' : 'uncertain',
@@ -410,7 +427,8 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
           nextCheckAt: schedule.nextCheckAt,
           lastError: message,
           lastFetchDurationMs: durationMs,
-          lastCheckSummary: 'uncertain'
+          lastCheckSummary: 'uncertain',
+          ...(again ? { selectedSectionHeading: snapshot.sectionHeading, selectedSectionText: snapshot.cleanedSectionText } : {})
         });
         if (current.lastError !== message) createNotification(monitorId, null, `Needs review: ${current.name}`, message);
         const item = checkConfirmedItem(current, itemAtStart, fetchResult.html, previous.id, snapshotId);

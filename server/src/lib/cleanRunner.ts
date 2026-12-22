@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { config } from '../config.js';
+import { unpackPage, type PackedPage } from './pageTransfer.js';
 import type { CleanedPage, DetectedChange } from '../types.js';
 
 type Problem = 'time' | 'memory' | 'depth';
@@ -201,7 +202,7 @@ function enqueue(job: Job): Promise<unknown> {
 /** cleanPage, off the main thread and within the limits. */
 export async function cleanPageSafely(html: string, finalUrl: string): Promise<CleanedPage> {
   try {
-    return (await enqueue({ kind: 'clean', html, finalUrl })) as CleanedPage;
+    return unpackPage((await enqueue({ kind: 'clean', html, finalUrl })) as PackedPage);
   } catch (err) {
     throw err instanceof LimitPassed ? new PageTooComplexToReadError(err.problem) : err;
   }
