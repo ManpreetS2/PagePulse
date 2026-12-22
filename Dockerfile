@@ -1,5 +1,5 @@
 # PagePulse — production image.
-# Docker is optional; normal local development only needs Node 20+.
+# Docker is optional; normal local development only needs Node 20.19+ or 22.12+.
 #
 #   docker build -t pagepulse .
 #   docker run -p 3000:3000 -v pagepulse-data:/app/data pagepulse
