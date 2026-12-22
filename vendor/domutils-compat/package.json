@@ -1,0 +1,18 @@
+{
+  "name": "domutils",
+  "version": "4.1.2",
+  "private": true,
+  "description": "Patched domutils 4 plus the domhandler type guards that cheerio-select and css-select 5 still import from it.",
+  "license": "BSD-2-Clause",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "dependencies": {
+    "domhandler": "^5.0.3",
+    "domutils-upstream": "npm:domutils@^4.1.2"
+  }
+}
