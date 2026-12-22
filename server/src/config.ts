@@ -27,8 +27,8 @@ export const config = {
   /** Limits on reading one page or comparing two versions. */
   clean: {
     // setTimeout runs at once if given more than this.
-    timeoutMs: Math.min(positive(env.PAGEPULSE_CLEAN_TIMEOUT_MS, 30_000), 2_147_483_647),
-    maxMemoryMb: positive(env.PAGEPULSE_CLEAN_MEMORY_MB, 1024)
+    timeoutMs: Math.min(positive(env.PAGEPULSE_CLEAN_TIMEOUT_MS, 120_000), 2_147_483_647),
+    maxMemoryMb: positive(env.PAGEPULSE_CLEAN_MEMORY_MB, 2048)
   },
   scheduler: {
     enabled: env.NODE_ENV !== 'test' && env.PAGEPULSE_DISABLE_SCHEDULER !== '1',

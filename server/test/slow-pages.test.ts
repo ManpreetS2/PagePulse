@@ -392,7 +392,7 @@ describe('the limit settings', () => {
     vi.resetModules();
     try {
       const fresh = await import('../src/config.js');
-      expect(fresh.config.clean).toEqual({ timeoutMs: 30_000, maxMemoryMb: 1024 });
+      expect(fresh.config.clean).toEqual({ timeoutMs: 120_000, maxMemoryMb: 2048 });
     } finally {
       vi.unstubAllEnvs();
     }
