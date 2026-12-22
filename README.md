@@ -234,6 +234,8 @@ Every variable is optional for core use. PagePulse does not read a `.env` file: 
 | `DATA_DIR` | SQLite directory | `data/` in the repo |
 | `PAGEPULSE_DB` | Override DB path (tests use `:memory:`) | unset |
 | `PAGEPULSE_DISABLE_SCHEDULER` | Disable cron when set to `1` | unset |
+| `PAGEPULSE_CLEAN_TIMEOUT_MS` | Longest that reading a page, or comparing two versions, may take | `30000` |
+| `PAGEPULSE_CLEAN_MEMORY_MB` | Most memory that reading or comparing may use | `1024` |
 | `SMTP_*` / `NOTIFY_EMAIL_TO` | Optional email delivery | disabled |
 
 If SMTP is not configured, in-app alerts still work and Settings states that email is disabled.
@@ -273,6 +275,7 @@ Use a persistent Node host (for example Render, Railway, Fly.io, or a VPS):
 
 ## Known Limitations
 
+- Very large or unusual pages are refused when reading them passes the time or memory limit (see [Environment Variables](#environment-variables)). Pages with tens of thousands of changed lines cannot be compared; the monitor then says so.
 - Best for public, mostly server-rendered HTML pages
 - Does not bypass logins, CAPTCHAs, paywalls, or anti-bot systems
 - JavaScript-heavy SPAs often yield few readable sections (reported honestly)

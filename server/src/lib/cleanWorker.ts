@@ -1,14 +1,16 @@
-/** Worker thread side of cleanRunner: clean one page per message. */
+/** Worker thread side of cleanRunner: one job per message. */
 import { parentPort } from 'node:worker_threads';
 import { cleanPage } from './cleaner.js';
-import type { CleanReply } from './cleanRunner.js';
+import { diffSectionText } from './diffEngine.js';
+import type { Job, Reply } from './cleanRunner.js';
 
 const port = parentPort!;
 
-port.on('message', ({ html, finalUrl }: { html: string; finalUrl: string }) => {
-  let reply: CleanReply;
+port.on('message', (job: Job) => {
+  let reply: Reply;
   try {
-    reply = { ok: true, page: cleanPage(html, finalUrl) };
+    const value = job.kind === 'clean' ? cleanPage(job.html, job.finalUrl) : diffSectionText(job.oldText, job.newText);
+    reply = { ok: true, value };
   } catch (err) {
     const e = err as Error;
     reply = { ok: false, name: e.name, message: e.message };

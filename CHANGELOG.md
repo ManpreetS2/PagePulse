@@ -10,7 +10,10 @@ All notable changes to PagePulse are documented in this file.
 
 ### Fixed
 
-- **Pages that stalled the server** (#39) — pages are now read in a separate worker thread with a limit of 30 seconds and 1 GB (`PAGEPULSE_CLEAN_TIMEOUT_MS`, `PAGEPULSE_CLEAN_MEMORY_MB`). A page past either is refused with a message and the server keeps answering meanwhile. Very long lines and pages where thousands of lines change are compared far faster; above 2,000 changed lines on each side, lines are paired only when they differ in amounts alone, and otherwise reported as removed and added.
+- **Pages that stalled the server** (#39) — reading a page and comparing two versions now run in a separate worker thread, limited to 30 seconds and 1024 MB of memory each (`PAGEPULSE_CLEAN_TIMEOUT_MS`, `PAGEPULSE_CLEAN_MEMORY_MB`), so the server keeps answering. Very long lines are also handled much faster.
+  - A page that passes a limit while being read is refused with a message. **Some large pages that could be read before are now refused**: for example, a 3 MB page of many small nested `div` blocks needs about 1.9 GB. Raise the limits to monitor such a page.
+  - If two versions cannot be compared within the limits (roughly 20,000 changed lines or more), the monitor is marked uncertain, you are told that changes may have been missed, and the last compared version is kept. A confirmed item is still checked.
+  - The changes found by a check are now saved all at once.
 
 ## 1.1.1
 

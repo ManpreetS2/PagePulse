@@ -9,27 +9,10 @@
  */
 import type { ChangeCategory, DetectedChange, Fact } from '../types.js';
 import { extractFactsFromSentence } from './extract.js';
-import { findPrices } from './priceText.js';
 import { normalize, sentenceSimilarity, sentenceVector, splitSentences, vectorSimilarity } from './textUtils.js';
 
 const REQUIREMENT_CONTEXT_RE = /\b(minimum|at least|required|must|no more than|maximum|need(?:ed)?|cutoff|threshold)\b/i;
 const LOCATION_CONTEXT_RE = /\b(located|location|venue|held (at|in)|takes? place|moved to|address|room|hall|building|campus|center|centre|auditorium)\b/i;
-
-/** Above this many old×new combinations, comparing every pair is too slow. */
-const MAX_COMPARISONS = 4_000_000;
-/** Lines less alike than this are never one edited line. */
-const MIN_SIMILARITY = 0.3;
-
-/** A line with its price amounts blanked out: what says which line it is. */
-function withoutAmounts(line: string): string {
-  let out = '';
-  let end = 0;
-  for (const price of findPrices(line)) {
-    out += `${line.slice(end, price.start)}\u0000`;
-    end = price.start + price.raw.length;
-  }
-  return normalize(out + line.slice(end));
-}
 
 /** Positions of each key, in order. */
 function positions(keys: Array<string | null>): Map<string, number[]> {
@@ -41,6 +24,99 @@ function positions(keys: Array<string | null>): Map<string, number[]> {
     else out.set(key, [i]);
   });
   return out;
+}
+
+interface Best {
+  /** Index of the old line, and of the new line most like it. */
+  i: number;
+  j: number;
+  sim: number;
+}
+
+/** A heap with the most similar pair first; equals go in old-line order. */
+function before(a: Best, b: Best): boolean {
+  return a.sim > b.sim || (a.sim === b.sim && a.i < b.i);
+}
+
+function push(heap: Best[], item: Best): void {
+  let at = heap.push(item) - 1;
+  while (at > 0) {
+    const up = (at - 1) >> 1;
+    if (!before(item, heap[up]!)) break;
+    heap[at] = heap[up]!;
+    at = up;
+  }
+  heap[at] = item;
+}
+
+function pop(heap: Best[]): Best {
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length) {
+    let at = 0;
+    for (;;) {
+      let next = 2 * at + 1;
+      if (next >= heap.length) break;
+      if (next + 1 < heap.length && before(heap[next + 1]!, heap[next]!)) next++;
+      if (!before(heap[next]!, last)) break;
+      heap[at] = heap[next]!;
+      at = next;
+    }
+    heap[at] = last;
+  }
+  return top;
+}
+
+/**
+ * Take the most similar unused pair, then the next, ties in line order. Only the
+ * best match of each old line is held, not every candidate: on a long page there
+ * are millions of those.
+ */
+function takeMostSimilarFirst(
+  oldLines: string[],
+  newLines: string[],
+  usedOld: Set<number>,
+  usedNew: Set<number>,
+  pairs: Array<{ oldLine: string; newLine: string; similarity: number }>
+): void {
+  const prepare = (lines: string[], used: Set<number>) =>
+    lines.flatMap((line, index) =>
+      used.has(index) ? [] : [{ index, vector: sentenceVector(line), location: LOCATION_CONTEXT_RE.test(line) }]
+    );
+  const olds = new Map(prepare(oldLines, usedOld).map((line) => [line.index, line]));
+  const news = prepare(newLines, usedNew);
+
+  const bestFor = (i: number): Best | null => {
+    const a = olds.get(i)!;
+    let best: Best | null = null;
+    for (const b of news) {
+      if (usedNew.has(b.index)) continue;
+      const sim = vectorSimilarity(a.vector, b.vector);
+      // Sentences describing the same location/venue often share few tokens
+      // after the venue changes; pair them on shared context instead.
+      if (!(sim >= 0.3 || (sim >= 0.15 && a.location && b.location))) continue;
+      if (!best || sim > best.sim) best = { i, j: b.index, sim };
+    }
+    return best;
+  };
+
+  const heap: Best[] = [];
+  for (const i of olds.keys()) {
+    const best = bestFor(i);
+    if (best) push(heap, best);
+  }
+  while (heap.length) {
+    const top = pop(heap);
+    if (usedNew.has(top.j)) {
+      // Its match has gone to another line; its next best can only be lower.
+      const best = bestFor(top.i);
+      if (best) push(heap, best);
+      continue;
+    }
+    usedOld.add(top.i);
+    usedNew.add(top.j);
+    pairs.push({ oldLine: oldLines[top.i]!, newLine: newLines[top.j]!, similarity: top.sim });
+  }
 }
 
 /** Pair up old/new lines: exact matches, then best-similarity pairs, then leftovers. */
@@ -85,50 +161,7 @@ function pairLines(oldLines: string[], newLines: string[]): {
     pairs.push({ oldLine: oldLines[i]!, newLine: newLines[j]!, similarity: sentenceSimilarity(oldLines[i]!, newLines[j]!) });
   }
 
-  const take = (i: number, j: number, similarity: number) => {
-    usedOld.add(i);
-    usedNew.add(j);
-    pairs.push({ oldLine: oldLines[i]!, newLine: newLines[j]!, similarity });
-  };
-  const oldCount = oldLines.length - usedOld.size;
-  const newCount = newLines.length - usedNew.size;
-
-  if (oldCount * newCount <= MAX_COMPARISONS) {
-    const prepare = (lines: string[], used: Set<number>) =>
-      lines.flatMap((line, index) =>
-        used.has(index) ? [] : [{ index, vector: sentenceVector(line), location: LOCATION_CONTEXT_RE.test(line) }]
-      );
-    const newRest = prepare(newLines, usedNew);
-    const candidates: Array<{ i: number; j: number; sim: number }> = [];
-    for (const a of prepare(oldLines, usedOld)) {
-      for (const b of newRest) {
-        const sim = vectorSimilarity(a.vector, b.vector);
-        // Sentences describing the same location/venue often share few tokens
-        // after the venue changes; pair them on shared context instead.
-        if (sim >= MIN_SIMILARITY || (sim >= 0.15 && a.location && b.location)) candidates.push({ i: a.index, j: b.index, sim });
-      }
-    }
-    candidates.sort((a, b) => b.sim - a.sim);
-    for (const c of candidates) {
-      if (!usedOld.has(c.i) && !usedNew.has(c.j)) take(c.i, c.j, c.sim);
-    }
-  } else {
-    // Too many to compare. Pair only lines that are the same apart from their
-    // amounts; anything less certain is reported as removed and added, because
-    // a wrong pair would read as a price that rose or fell.
-    const keys = (lines: string[], used: Set<number>) =>
-      positions(lines.map((line, i) => (used.has(i) ? null : withoutAmounts(line))));
-    const newKeys = keys(newLines, usedNew);
-    for (const [key, olds] of keys(oldLines, usedOld)) {
-      const news = newKeys.get(key);
-      // With unequal numbers of look-alike lines there is no telling which went.
-      if (news?.length !== olds.length) continue;
-      olds.forEach((i, n) => {
-        const similarity = sentenceSimilarity(oldLines[i]!, newLines[news[n]!]!);
-        if (similarity >= MIN_SIMILARITY) take(i, news[n]!, similarity);
-      });
-    }
-  }
+  takeMostSimilarFirst(oldLines, newLines, usedOld, usedNew, pairs);
 
   const removed = oldLines.filter((_, i) => !usedOld.has(i));
   const added = newLines.filter((_, j) => !usedNew.has(j));

@@ -1,10 +1,10 @@
 /**
- * Run the cleaner in a worker thread with a time and memory limit.
+ * Run the cleaner and the diff in a worker thread with a time and memory limit.
  *
- * Cleaning is synchronous and some pages make it run for minutes or use all
- * the memory, in ways that cannot be predicted from the HTML. So the limit is
- * on the work itself: a worker that passes it is stopped and replaced, while
- * the server keeps answering. One warm worker takes pages one at a time.
+ * Both are synchronous and some pages make them run for minutes or use all the
+ * memory, in ways that cannot be predicted beforehand. So the limit is on the
+ * work itself: a worker that passes it is stopped and replaced, while the
+ * server keeps answering. One warm worker takes jobs one at a time.
  *
  * The memory limit is watched from here. A worker's resourceLimits are ignored
  * when Node runs with --max-old-space-size (often set through NODE_OPTIONS).
@@ -13,22 +13,40 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { config } from '../config.js';
-import type { CleanedPage } from '../types.js';
+import type { CleanedPage, DetectedChange } from '../types.js';
 
-const PROBLEMS = {
+type Problem = 'time' | 'memory' | 'depth';
+
+const READING: Record<Problem, string> = {
   time: 'reading it took too long',
   memory: 'reading it needed too much memory',
   depth: 'it is nested too deeply to read'
 };
 
 export class PageTooComplexToReadError extends Error {
-  constructor(problem: keyof typeof PROBLEMS) {
-    super(`This page cannot be monitored: ${PROBLEMS[problem]}.`);
+  constructor(problem: Problem) {
+    super(`This page cannot be monitored: ${READING[problem]}.`);
     this.name = 'PageTooComplexToReadError';
   }
 }
 
-export type CleanReply = { ok: true; page: CleanedPage } | { ok: false; name: string; message: string };
+export class VersionsTooBigToCompareError extends Error {
+  constructor(problem: Problem) {
+    const why = problem === 'time' ? 'took too long' : 'needed too much memory';
+    super(`PagePulse could not compare this page with the last version: comparing it ${why}. Changes may have been missed, so check the page yourself.`);
+    this.name = 'VersionsTooBigToCompareError';
+  }
+}
+
+class LimitPassed extends Error {
+  constructor(readonly problem: Problem) {
+    super(problem);
+  }
+}
+
+export type Job = { kind: 'clean'; html: string; finalUrl: string } | { kind: 'compare'; oldText: string; newText: string };
+
+export type Reply = { ok: true; value: unknown } | { ok: false; name: string; message: string };
 
 // Plain JavaScript, so it starts the same way from source and from the build.
 // From source (dev, tests) the worker needs tsx to load TypeScript.
@@ -42,6 +60,8 @@ const { workerData } = require('node:worker_threads');
 interface Reader {
   worker: Worker;
   ready: Promise<void>;
+  /** Jobs this worker has been given. */
+  jobs: number;
 }
 
 let warm: Reader | null = null;
@@ -81,7 +101,7 @@ function start(): Reader {
     worker.once('exit', () => reject(new Error('The page reader did not start.')));
   });
   ready.catch(() => {}); // Reported to whoever is waiting for this worker.
-  const reader = { worker, ready };
+  const reader = { worker, ready, jobs: 0 };
   // Without a listener, an error in an idle worker would end the server.
   worker.on('error', () => {});
   worker.on('exit', () => {
@@ -103,8 +123,7 @@ export async function restartCleaner(): Promise<void> {
   await old?.worker.terminate();
 }
 
-async function run(html: string, finalUrl: string): Promise<CleanedPage> {
-  const reader = (warm ??= start());
+async function attempt(reader: Reader, job: Job): Promise<unknown> {
   const { worker } = reader;
   worker.ref();
   try {
@@ -125,7 +144,7 @@ async function run(html: string, finalUrl: string): Promise<CleanedPage> {
         discard(reader);
         settle();
       } else {
-        // A worker left holding a lot of memory would count it against the next page.
+        // Do not keep a worker that is left holding a lot of memory.
         void heapMb(worker).then((used) => {
           if (used > config.clean.maxMemoryMb / 2) discard(reader);
           else worker.unref();
@@ -133,32 +152,66 @@ async function run(html: string, finalUrl: string): Promise<CleanedPage> {
         });
       }
     };
-    const onMessage = (reply: CleanReply) =>
+    const breach = (problem: Problem) => finish(true, () => reject(new LimitPassed(problem)));
+    const onMessage = (reply: Reply) =>
       finish(false, () => {
-        if (reply.ok) resolve(reply.page);
-        // A stack overflow from very deep nesting.
-        else if (reply.name === 'RangeError') reject(new PageTooComplexToReadError('depth'));
+        if (reply.ok) resolve(reply.value);
+        // A stack overflow from very deep nesting, or a list past what can be held.
+        else if (reply.name === 'RangeError') reject(new LimitPassed('depth'));
         else reject(new Error(reply.message));
       });
-    const onError = (err: Error & { code?: string }) =>
-      finish(true, () => reject(err.code === 'ERR_WORKER_OUT_OF_MEMORY' ? new PageTooComplexToReadError('memory') : err));
+    const onError = (err: Error & { code?: string }) => {
+      if (err.code === 'ERR_WORKER_OUT_OF_MEMORY') breach('memory');
+      else finish(true, () => reject(err));
+    };
     const onExit = () => finish(true, () => reject(new Error('The page reader stopped unexpectedly.')));
-    const timer = setTimeout(() => finish(true, () => reject(new PageTooComplexToReadError('time'))), config.clean.timeoutMs);
+    const timer = setTimeout(() => breach('time'), config.clean.timeoutMs);
     const watch = setInterval(() => {
       void heapMb(worker).then((used) => {
-        if (used > config.clean.maxMemoryMb) finish(true, () => reject(new PageTooComplexToReadError('memory')));
+        if (used > config.clean.maxMemoryMb) breach('memory');
       });
     }, WATCH_MS);
     worker.on('message', onMessage).on('error', onError).on('exit', onExit);
-    worker.postMessage({ html, finalUrl });
+    worker.postMessage(job);
   });
+}
+
+async function run(job: Job): Promise<unknown> {
+  const reader = (warm ??= start());
+  const used = reader.jobs++ > 0;
+  try {
+    return await attempt(reader, job);
+  } catch (err) {
+    // Garbage from earlier jobs counts towards the limit, so ask a fresh worker once.
+    if (!(used && err instanceof LimitPassed && err.problem === 'memory')) throw err;
+    const fresh = (warm ??= start());
+    fresh.jobs++;
+    return attempt(fresh, job);
+  }
 }
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** cleanPage, off the main thread and within the limits. */
-export function cleanPageSafely(html: string, finalUrl: string): Promise<CleanedPage> {
-  const result = queue.then(() => run(html, finalUrl));
+function enqueue(job: Job): Promise<unknown> {
+  const result = queue.then(() => run(job));
   queue = result.catch(() => {});
   return result;
+}
+
+/** cleanPage, off the main thread and within the limits. */
+export async function cleanPageSafely(html: string, finalUrl: string): Promise<CleanedPage> {
+  try {
+    return (await enqueue({ kind: 'clean', html, finalUrl })) as CleanedPage;
+  } catch (err) {
+    throw err instanceof LimitPassed ? new PageTooComplexToReadError(err.problem) : err;
+  }
+}
+
+/** diffSectionText, off the main thread and within the same limits. */
+export async function diffSectionTextSafely(oldText: string, newText: string): Promise<DetectedChange[]> {
+  try {
+    return (await enqueue({ kind: 'compare', oldText, newText })) as DetectedChange[];
+  } catch (err) {
+    throw err instanceof LimitPassed ? new VersionsTooBigToCompareError(err.problem) : err;
+  }
 }

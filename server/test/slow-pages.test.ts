@@ -1,9 +1,11 @@
 /** Pages that must not stall the server (#39). No real websites are used. */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Worker } from 'node:worker_threads';
 import supertest from 'supertest';
 import { cleanPage } from '../src/lib/cleaner.js';
 import { diffSectionText } from '../src/lib/diffEngine.js';
 import { extractFacts } from '../src/lib/extract.js';
+import { sentenceSimilarity } from '../src/lib/textUtils.js';
 
 process.env.PAGEPULSE_DB = ':memory:';
 process.env.NODE_ENV = 'test';
@@ -14,7 +16,8 @@ vi.mock('../src/lib/fetcher.js', () => ({
 const { createApp } = await import('../src/app.js');
 const { cleanPageSafely, restartCleaner } = await import('../src/lib/cleanRunner.js');
 const { config } = await import('../src/config.js');
-const { closeDb } = await import('../src/db.js');
+const { getComparisonProvider, setComparisonProvider } = await import('../src/lib/meaning.js');
+const { closeDb, getDb } = await import('../src/db.js');
 
 beforeEach(() => closeDb());
 
@@ -174,31 +177,152 @@ describe('long text does not stall comparison', () => {
   });
 });
 
-describe('very long price lists are never mispaired', () => {
-  type Row = [number, number];
-  // Every price changes, so these are all above the size where every pair is compared.
-  const list: Row[] = Array.from({ length: 3000 }, (_, i) => [1000 + i, 20 + ((i * 37) % 400)]);
-  const text = (rows: Row[]) => rows.map(([id, price]) => `Stove model ${id} | $${price}.00`).join('\n');
-  const raise = (rows: Row[]): Row[] => rows.map(([id, price]) => [id, price + 1]);
-  const inserted: Row[] = Array.from({ length: 2500 }, (_, i) => [10_000 + i, 9]);
+describe('comparing versions of a long page', () => {
+  const word = (i: number) => [...String(i)].map((d) => 'abcdefghij'[+d]).join('');
+  const prices = (lines: number, day: number, price: number) =>
+    doc(`<h1>Shop</h1><h2>Prices</h2>${many(lines, (i) => `<p>Model ${word(i)} $${i + 10}, updated June ${day}, 2026.</p>`)}` +
+      `<p>Gadget Pro costs $${price}, updated June ${day}, 2026.</p>`);
+  const watch = async (html: string) => {
+    const request = supertest(createApp());
+    web.html = html;
+    const made = await request
+      .post('/api/monitors')
+      .send({ name: 'g', url, userIntent: 'Tell me if the price drops', checkFrequency: 'manual' });
+    expect(made.status).toBe(201);
+    const check = () => request.post(`/api/monitors/${made.body.id}/check`);
+    await check();
+    return { request, check, id: made.body.id as number };
+  };
 
-  it.each<[string, Row[], Row[]]>([
-    ['re-sorted', list, raise(list).sort((a, b) => a[1] - b[1] || b[0] - a[0])],
-    ['with rows inserted on top', list, [...inserted, ...raise(list)]],
-    ['with the first 200 rows removed', list, raise(list.slice(200))]
-  ])('%s', (_label, before, after) => {
-    const changes = diffSectionText(text(before), text(after));
-    const now = new Map(after);
-    const real = before.filter(([id, price]) => now.has(id) && now.get(id) !== price);
-    expect(changes.filter((c) => c.category === 'value_decrease')).toHaveLength(0);
-    const rises = changes.filter((c) => c.category === 'value_increase');
-    expect(rises).toHaveLength(real.length);
-    for (const c of rises) expect(c.oldEvidence.split(' | ')[0]).toBe(c.newEvidence.split(' | ')[0]);
-  });
+  it('alerts on the one drop among 2,100 restamped lines', async () => {
+    const { check } = await watch(prices(2100, 1, 500));
+    web.html = prices(2100, 2, 300);
+    const res = await check();
+    expect(res.body.status).toBe('changed');
+    expect(res.body.alertsCreated).toBe(1);
+  }, 60_000);
 
-  it('reports look-alike lines as removed and added when their number changed', () => {
-    const bare = (prices: number[]) => prices.map((p) => `Price: $${p}.00`).join('\n');
-    const changes = diffSectionText(bare(list.map(([, p]) => p)), bare(list.slice(200).map(([, p]) => p + 1000)));
-    expect(changes.every((c) => c.category === 'removal' || c.category === 'addition')).toBe(true);
+  it('says so, and keeps the old version, when the comparison passes a limit', async () => {
+    const { timeoutMs } = config.clean;
+    const { request, check, id } = await watch(prices(16_000, 1, 500));
+    config.clean.timeoutMs = 6_000;
+    try {
+      web.html = prices(16_000, 2, 300);
+      const res = await check();
+      expect(res.body.status).toBe('uncertain');
+      expect(res.body.message).toMatch(/could not compare.*took too long.*may have been missed/i);
+      expect(res.body.monitor.status).toBe('uncertain');
+      expect(res.body.monitor.latestQuietReport).toBeNull();
+      const notes = (await request.get('/api/notifications')).body as Array<{ message: string }>;
+      expect(notes.filter((n) => /could not compare/i.test(n.message))).toHaveLength(1);
+      // Asking again must not turn into "no changes": the new page was never compared.
+      expect((await check()).body.status).toBe('uncertain');
+      expect((await request.get('/api/notifications')).body).toHaveLength(notes.length);
+      const versions = (await request.get(`/api/monitors/${id}/snapshots`)).body as Array<{ id: number }>;
+      const compare = await request.get(`/api/monitors/${id}/compare?old=${versions.at(-1)!.id}&new=${versions[0]!.id}`);
+      expect(compare.status).toBe(422);
+      expect(compare.body.error.message).toMatch(/could not compare/i);
+    } finally {
+      config.clean.timeoutMs = timeoutMs;
+    }
+  }, 90_000);
+
+  const lines = (price: number) =>
+    doc(`<h1>Fees</h1>${['Adult', 'Child', 'Senior'].map((n, i) => `<p>${n} ticket price is $${price + i}.00 today.</p>`).join('')}`);
+
+  it('writes the changes all at once, and loses nothing if it is stopped midway', async () => {
+    const original = getComparisonProvider();
+    const { request, check, id } = await watch(lines(50));
+    web.html = lines(40);
+    const seen: number[] = [];
+    let calls = 0;
+    const count = () => (getDb().prepare('SELECT COUNT(*) AS c FROM changes').get() as { c: number }).c;
+    try {
+      // Stands in for a shutdown: the check ends partway through the changes.
+      setComparisonProvider({
+        name: original.name,
+        description: original.description,
+        compare: async (input) => {
+          seen.push(count());
+          if (++calls === 3) throw new Error('stopped');
+          return original.compare(input);
+        }
+      });
+      expect((await check()).status).toBe(500);
+    } finally {
+      setComparisonProvider(original);
+    }
+    expect(seen).toEqual([0, 0, 0]);
+    expect((await request.get(`/api/monitors/${id}/changes`)).body).toHaveLength(0);
+    const again = await check();
+    expect(again.body.status).toBe('changed');
+    expect(again.body.alertsCreated).toBe(3);
+  }, 30_000);
+});
+
+describe('pairing edited lines', () => {
+  /** Every candidate pair, sorted by similarity, taken greedily: the plain way. */
+  const plain = (olds: string[], news: string[]) => {
+    const all = olds.flatMap((a, i) => news.map((b, j) => ({ i, j, sim: sentenceSimilarity(a, b) })));
+    const usedOld = new Set<number>();
+    const usedNew = new Set<number>();
+    const out: string[] = [];
+    for (const c of all.filter((c) => c.sim >= 0.3).sort((a, b) => b.sim - a.sim)) {
+      if (usedOld.has(c.i) || usedNew.has(c.j)) continue;
+      usedOld.add(c.i);
+      usedNew.add(c.j);
+      out.push(`${olds[c.i]} > ${news[c.j]}`);
+    }
+    return out.sort();
+  };
+
+  it('pairs the same lines as comparing and sorting every pair', () => {
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const words = ['stove', 'kettle', 'lamp', 'adult', 'child', 'ticket', 'fee', 'price'];
+    for (let round = 0; round < 200; round++) {
+      const line = (side: string) => `${side} ${Array.from({ length: 1 + random(4) }, () => words[random(words.length)]).join(' ')}`;
+      // The one-letter side marker carries no weight but keeps old and new lines from matching exactly.
+      const olds = Array.from({ length: 2 + random(12) }, () => line('o'));
+      const news = Array.from({ length: 2 + random(12) }, () => line('n'));
+      const paired = diffSectionText(olds.join('\n'), news.join('\n'))
+        .filter((c) => c.oldEvidence && c.newEvidence)
+        .map((c) => `${c.oldEvidence} > ${c.newEvidence}`);
+      expect([...new Set(paired)].sort()).toEqual([...new Set(plain(olds, news))].sort());
+    }
   });
+});
+
+describe('memory left over from earlier pages', () => {
+  const big = doc(many(3_000, (i) => `<p>Row ${i} costs $${i}.00 today.</p>`));
+  const huge = { used_heap_size: 2 ** 40, external_memory: 0 } as never;
+
+  it('is not held against the next page: it is read again in a fresh worker', async () => {
+    let used = 0;
+    const real = Worker.prototype.getHeapStatistics;
+    const spy = vi.spyOn(Worker.prototype, 'getHeapStatistics').mockImplementation(function (this: Worker) {
+      used ||= this.threadId; // The warm worker that has done a page.
+      return real.call(this);
+    });
+    try {
+      await restartCleaner();
+      await cleanPageSafely(ok, url);
+      spy.mockImplementation(function (this: Worker) {
+        return this.threadId === used ? Promise.resolve(huge) : real.call(this);
+      });
+      expect((await cleanPageSafely(big, url)).fullText).toContain('Row 2999');
+    } finally {
+      spy.mockRestore();
+    }
+  }, 30_000);
+
+  it('still refuses a page that is over the limit in a fresh worker', async () => {
+    const spy = vi.spyOn(Worker.prototype, 'getHeapStatistics').mockResolvedValue(huge);
+    try {
+      await expect(cleanPageSafely(big, url)).rejects.toThrow(/too much memory/);
+    } finally {
+      spy.mockRestore();
+      await restartCleaner();
+    }
+  }, 30_000);
 });
