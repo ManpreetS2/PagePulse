@@ -7,7 +7,7 @@
  * parts of the page from the name to the price). Anything doubtful is a problem
  * for the user to look at, never a guess.
  */
-import { append, join, parseTree, TEXT_CAP, type TreeNode } from './htmlTree.js';
+import { append, join, PageTooComplexError, parseTree, TEXT_CAP, type TreeNode } from './htmlTree.js';
 import { findPrices, type PriceToken } from './priceText.js';
 import { sha256 } from './textUtils.js';
 
@@ -67,6 +67,8 @@ interface PriceLocator {
   key?: string | null;
   column?: number;
   cells?: number;
+  /** flow, in a listing: how far above the block the item's own card is. */
+  card?: number;
 }
 export interface PriceValue {
   currency: string;
@@ -303,6 +305,7 @@ function blockText(parts: Part[], parent: TreeNode, mark?: TreeNode): string | n
       if (part.text.length <= TEXT_CAP) {
         if (!mark || !within(mark, part) || part === mark) {
           text = join(text, part, part.text);
+          if (text.length > BLOCK_CAP) return null;
           continue;
         }
       }
@@ -351,6 +354,34 @@ function identityMarks(parts: Part[]): string[] {
       const states = group.map(state);
       if (new Set(states).size > 1) marks.push(`picked ${states.join('|')}`);
     }
+    for (let i = n.children.length - 1; i >= 0; i--) todo.push(n.children[i]!);
+  }
+  return marks;
+}
+
+/**
+ * In a listing, how far above `block` the item's card is (an element repeated
+ * beside others that have prices), or undefined outside a listing.
+ */
+function cardAbove(page: Page, block: TreeNode): number | undefined {
+  for (let x = block, up = 0; x.parent && !['main', 'body', 'html'].includes(x.tag); x = x.parent, up++) {
+    if (x.parent.children.some((s) => s !== x && s.tag === x.tag && isShown(s) && (s.text.length > TEXT_CAP || pricesIn(page, s).length))) {
+      return up;
+    }
+  }
+  return undefined;
+}
+
+/** The pictures and links of a card, including ones hidden from screen readers. */
+function cardMarks(block: TreeNode, up: number): string[] {
+  let card = block;
+  for (let i = 0; i < up && card.parent; i++) card = card.parent;
+  const marks: string[] = [];
+  const todo = [card];
+  for (let visited = 0; todo.length && visited < FRONTIER_CAP; visited++) {
+    const n = todo.pop()!;
+    if (n.tag === 'img') marks.push(`img ${address(n.attrs.get('src') ?? '')}`);
+    if (n.tag === 'a' && n.attrs.has('href')) marks.push(`link ${address(n.attrs.get('href')!)}`);
     for (let i = n.children.length - 1; i >= 0; i--) todo.push(n.children[i]!);
   }
   return marks;
@@ -505,7 +536,13 @@ const UNSURE =
 
 /** Turn the user's two choices into what is saved on the monitor. */
 export function confirmItem(html: string, choice: { nameId: string; priceId: string }): ItemColumns {
-  const page = load(html);
+  let page: Page;
+  try {
+    page = load(html);
+  } catch (err) {
+    if (err instanceof PageTooComplexError) throw new ItemSelectionError(err.message);
+    throw err;
+  }
   const { names, prices } = candidatesOf(page);
   const name = names.find((c) => c.id === choice.nameId);
   const price = prices.find((c) => c.id === choice.priceId);
@@ -559,10 +596,12 @@ export function confirmItem(html: string, choice: { nameId: string; priceId: str
     let before = false;
     let tail = false;
     let parent = block;
+    const card = cardAbove(page, block);
+    const marks = card === undefined ? [] : cardMarks(block, card);
     if (price.node === block || name.node === block) {
       // Name and price share one element: that element is the block.
       parent = block.parent!;
-      built = blockOf([block], parent, [], price.node);
+      built = blockOf([block], parent, marks, price.node);
     } else {
       const shown = block.parts.filter(seen);
       const nameChild = childToward(block, name.node);
@@ -578,9 +617,9 @@ export function confirmItem(html: string, choice: { nameId: string; priceId: str
       const next = shown[j + 1];
       tail = !before && box === price.node && next !== undefined && (typeof next === 'string' || next.tag !== nameChild.tag);
       const flow = flowParts(block, name.node, span, before, tail)!;
-      built = blockOf(flow.parts, block, [], price.node);
+      built = blockOf(flow.parts, block, marks, price.node);
     }
-    loc = { v: 2, kind: 'flow', shape: '', at: 0, count: 0, span, before, tail };
+    loc = { v: 2, kind: 'flow', shape: '', at: 0, count: 0, span, before, tail, card };
   }
   if (!built) throw new ItemSelectionError('There is too much text between this name and price to tie them together. Choose another or skip.');
 
@@ -659,11 +698,14 @@ function locate(page: Page, item: ItemColumns): Located {
   } else if (loc.kind === 'dl') {
     const dt = closest(slot.node, 'dt');
     if (dt) block = blockOf(definitionParts(dt), dt.parent!);
-  } else if (slot.node === slot.block || loc.span === 0) {
-    block = blockOf([slot.block], slot.block.parent!);
   } else {
-    const flow = flowParts(slot.block, slot.node, loc.span!, loc.before!, loc.tail!);
-    if (flow) block = blockOf(flow.parts, slot.block);
+    const marks = loc.card === undefined ? [] : cardMarks(slot.block, loc.card);
+    if (slot.node === slot.block || loc.span === 0) {
+      block = blockOf([slot.block], slot.block.parent!, marks);
+    } else {
+      const flow = flowParts(slot.block, slot.node, loc.span!, loc.before!, loc.tail!);
+      if (flow) block = blockOf(flow.parts, slot.block, marks);
+    }
   }
   if (!block) return missing;
 

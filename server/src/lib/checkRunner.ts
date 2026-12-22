@@ -414,7 +414,13 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
           createNotification(
             monitorId,
             changeId,
-            alertTitle(monitor.name, change.category, change.oldValue, change.newValue),
+            alertTitle(
+              // With a confirmed item, this must not read like a change of its price.
+              monitor.itemName ? `${monitor.name}: another change on the page, not your item’s price` : monitor.name,
+              change.category,
+              change.oldValue,
+              change.newValue
+            ),
             `${meaning.explanation} ${intentResult.reason}`
           );
         }
