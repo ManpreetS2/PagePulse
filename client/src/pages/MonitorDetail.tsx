@@ -135,7 +135,8 @@ export default function MonitorDetail() {
   if (!monitor) return error ? <ErrorBanner message={error} /> : <PageSpinner label="Loading monitor…" />;
 
   const intent = monitor.intent;
-  const latestFacts = monitor.latestSnapshot?.extractedFacts ?? [];
+  // With a confirmed item, other prices on the page are not listed as current values.
+  const latestFacts = (monitor.latestSnapshot?.extractedFacts ?? []).filter((f) => !monitor.item || f.type !== 'price');
 
   return (
     <div className="space-y-6">

@@ -60,6 +60,9 @@ export function monitorWithExtras(m: MonitorRow) {
     ? { name: itemName, price: safeJson(itemPrice ?? '', { text: '' }).text, problem: itemProblem }
     : null;
 
+  // With a confirmed item, only its own price is "the value": other numbers on the page are not.
+  const currentValue = item ? (item.problem ? null : item.price) : latestValue || null;
+
   return {
     ...row,
     item,
@@ -68,11 +71,11 @@ export function monitorWithExtras(m: MonitorRow) {
     meaningfulChangeCount: meaningfulChanges.c,
     unreadCount: unread.c,
     confidence: latest?.sectionMatchConfidence ?? 1,
-    currentSummary: latestValue || m.extractedTargetDescription,
+    currentSummary: item ? (currentValue ?? 'Needs a look') : latestValue || m.extractedTargetDescription,
     health,
     lastFetchDurationMs: m.lastFetchDurationMs ?? null,
     monitoredSection: latest?.sectionHeading || m.selectedSectionHeading,
-    latestExtractedValue: latestValue || null,
+    latestExtractedValue: currentValue,
     lastSuccessfulCheckAt: latest?.retrievalTime ?? m.lastCheckedAt,
     latestQuietReport
   };

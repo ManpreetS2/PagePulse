@@ -253,8 +253,9 @@ describe('monitor behaviour', () => {
     expect(res.body.items.names[0].text).toBe('<img src=x onerror=alert(1)> Kettle');
     const many = doc(Array.from({ length: 500 }, (_, i) => `<div><b>${'n'.repeat(140)}${i}</b><i>$${i}</i></div>`).join(''));
     const found = findItemCandidates(many);
-    expect(found.prices.length).toBeLessThanOrEqual(30);
-    expect(found.names.length).toBeLessThanOrEqual(60);
+    expect(found.prices.length).toBeLessThanOrEqual(100);
+    expect(found.cut).toBe(true);
+    expect(found.names.length).toBeLessThanOrEqual(150);
     for (const c of [...found.names, ...found.prices]) expect(c.context.length + c.text.length).toBeLessThanOrEqual(300);
   });
 });

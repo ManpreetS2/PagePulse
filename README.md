@@ -85,9 +85,9 @@ Also shown: last successful check, next check, fetch duration, monitored section
 
 When a page shows prices, PagePulse offers the item names and prices it found. Pick the right pair, or skip. An existing monitor has **Confirm item and price** on its page.
 
-For a confirmed monitor, price alerts compare only that name and price; other page changes are reported as before. If the name or price cannot be found again with certainty (renamed, moved somewhere ambiguous, another currency, a second price beside it, no price), the monitor shows **Needs a look** and sends no price alert. Confirm again to continue.
+For a confirmed monitor, price alerts compare only that item. PagePulse ties the price to the name by the block around them: a table row and column heading, a definition list entry, or the parts of the page from the name to the price. It alerts only when that block reads the same as when you confirmed it, apart from the price numbers. Otherwise (new wording such as a sale label or stock count, another price, another currency, a different picked size, a number that could be read two ways) the monitor shows **Needs a look** and sends no price alert. Confirm again to continue. Expect this often on busy shop pages: it is preferred to a wrong alert. Other page changes are reported as before.
 
-Limit: the name is what identifies the item. If a different product is put under the same name (only the picture, link or a hidden attribute changes), PagePulse cannot tell. For sizes or colours under one product name, confirm the selected option as the name.
+Limits: text outside that block is not compared, so a notice above the name or below the price ("replaced by …"), a note elsewhere changing what a number means, or a different product shown with identical wording under the old name will still be alerted.
 
 ## Meaningful Change Detection
 

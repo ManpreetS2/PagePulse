@@ -30,7 +30,7 @@ export interface PreviewResult {
   items: ItemCandidates;
 }
 
-const NO_ITEMS: ItemCandidates = { names: [], prices: [] };
+const NO_ITEMS: ItemCandidates = { names: [], prices: [], cut: false };
 
 /** Item detection is optional: a page it cannot read can still be monitored. */
 export function itemCandidates(html: string): ItemCandidates {

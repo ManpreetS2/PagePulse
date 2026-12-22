@@ -43,6 +43,7 @@ export interface ItemCandidate {
 export interface ItemCandidates {
   names: ItemCandidate[];
   prices: ItemCandidate[];
+  cut: boolean;
 }
 export interface ItemChoice {
   nameId: string;

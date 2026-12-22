@@ -6,6 +6,7 @@
  * overflow. Page content is only ever read as text.
  */
 import { Tokenizer } from 'htmlparser2';
+import { findPrices } from './priceText.js';
 
 export interface TreeNode {
   tag: string;
@@ -13,6 +14,8 @@ export interface TreeNode {
   id: string;
   itemprop: string;
   alt: string;
+  /** The few other attributes that can say which item a block is about. */
+  attrs: Map<string, string>;
   parent: TreeNode | null;
   children: TreeNode[];
   parts: Array<string | TreeNode>;
@@ -41,6 +44,9 @@ export class PageTooComplexError extends Error {
   }
 }
 
+/** Put between digits that come from different elements, so "$249" + "99" is not read as 24999. */
+export const JOIN = '\u2063';
+const KEPT = /^(class|id|itemprop|alt|style|hidden|aria-hidden|src|href|value|name|colspan|rowspan|checked|selected|aria-(checked|selected|pressed|current)|data-(sku|variant|product|item|gtin|mpn)(-id)?)$/;
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr', 'param']);
 const UNSHOWN = new Set(['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'canvas', 'object']);
 const STRUCK = new Set(['s', 'del', 'strike']);
@@ -66,7 +72,7 @@ function collapse(text: string): string {
 /** Parse a page. The returned array is in document order; [0] is the root. */
 export function parseTree(html: string): TreeNode[] {
   const root: TreeNode = {
-    tag: '#root', classes: [], id: '', itemprop: '', alt: '', parent: null, children: [], parts: [],
+    tag: '#root', classes: [], id: '', itemprop: '', alt: '', attrs: new Map(), parent: null, children: [], parts: [],
     index: 0, depth: 0, hidden: false, struck: false, heading: null, text: ''
   };
   const nodes: TreeNode[] = [root];
@@ -99,6 +105,7 @@ export function parseTree(html: string): TreeNode[] {
       id: attrs.get('id') ?? '',
       itemprop: attrs.get('itemprop') ?? '',
       alt: collapse(attrs.get('alt') ?? '').trim(),
+      attrs,
       parent,
       children: [],
       parts: [],
@@ -143,7 +150,7 @@ export function parseTree(html: string): TreeNode[] {
         if (attrValue.length < ATTR_CAP) attrValue += String.fromCodePoint(codepoint);
       },
       onattribend() {
-        if (['class', 'id', 'itemprop', 'alt', 'style', 'hidden', 'aria-hidden'].includes(attrName) && !attrs.has(attrName)) {
+        if (KEPT.test(attrName) && !attrs.has(attrName)) {
           attrs.set(attrName, attrValue);
         }
       },
@@ -181,18 +188,36 @@ export function parseTree(html: string): TreeNode[] {
     let text = '';
     for (const part of node.parts) {
       if (text.length > TEXT_CAP) break;
-      if (typeof part === 'string') {
-        text = collapse(text + part).replace(/^ /, '').slice(0, TEXT_CAP + 2);
-      } else if (!part.hidden && (!part.struck || node.struck)) {
-        let inner = part.text;
-        // "$59<sup>00</sup>" is 59.00, not 5900.
-        if (part.tag === 'sup' && /^\d\d$/.test(inner) && /\d$/.test(text)) inner = `.${inner}`;
-        const gap = BLOCK.has(part.tag) ? ' ' : '';
-        text = collapse(text + gap + inner + gap).replace(/^ /, '').slice(0, TEXT_CAP + 2);
-      }
+      text = append(text, part, node).slice(0, TEXT_CAP + 2);
     }
     node.text = text.trimEnd().slice(0, TEXT_CAP + 1);
-    node.parts = [];
+    // A price standing alone in its element ("1 249,00 €") is one number: keep
+    // its spaces from being taken as a break once it sits among other text.
+    if (node.text.length <= 30 && /\d \d{3}/.test(node.text)) {
+      const [price] = findPrices(node.text);
+      if (price && price.raw === node.text) node.text = node.text.replace(/ /g, '\u00a0');
+    }
   }
   return nodes;
+}
+
+/** Join two pieces, collapsing only the new one so long blocks stay linear. */
+function concat(text: string, piece: string): string {
+  return !text || text.endsWith(' ') ? text + piece.replace(/^ /, '') : text + piece;
+}
+
+/** Add one child (text or element) to the visible text of `parent`. */
+export function append(text: string, part: string | TreeNode, parent: TreeNode): string {
+  if (typeof part === 'string') return concat(text, collapse(part));
+  if (part.hidden || (part.struck && !parent.struck)) return text;
+  return join(text, part, part.text);
+}
+
+export function join(text: string, part: TreeNode, inner: string): string {
+  if (!inner) return text;
+  // "$59<sup>00</sup>" is 59.00, not 5900.
+  if (part.tag === 'sup' && /^\d\d$/.test(inner) && /\d$/.test(text)) inner = `.${inner}`;
+  if (BLOCK.has(part.tag)) return concat(concat(concat(text, ' '), collapse(inner)), ' ');
+  const gap = /\d$/.test(text) && /^\d/.test(inner) ? JOIN : '';
+  return concat(text, collapse(gap + inner));
 }

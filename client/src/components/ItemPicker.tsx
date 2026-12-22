@@ -59,6 +59,12 @@ export function ItemPicker({
 }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
+      {items.cut && (
+        <p className="text-sm text-amber-700 dark:text-amber-400 sm:col-span-2" role="status">
+          This page has more names or prices than are listed here ({items.prices.length} prices, {items.names.length} names). If yours is missing, skip, or
+          monitor the item's own page.
+        </p>
+      )}
       <Choices legend="Item name" group="itemName" options={items.names} selected={value.nameId} onSelect={(nameId) => onChange({ ...value, nameId })} />
       <Choices legend="Its price" group="itemPrice" options={items.prices} selected={value.priceId} onSelect={(priceId) => onChange({ ...value, priceId })} />
     </div>

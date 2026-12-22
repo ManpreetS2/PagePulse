@@ -37,7 +37,7 @@ async function confirmed(html: string, name: string, price: string, intent = INT
   const made = await request
     .post('/api/monitors')
     .send({ name: 'Item', url: URL, userIntent: intent, checkFrequency: 'manual', item: { nameId: pickedName.id, priceId: pickedPrice.id } });
-  expect(made.body.error).toBeUndefined();
+  if (made.body.error) throw new Error(made.body.error.message);
   return made.body.id;
 }
 
@@ -50,12 +50,35 @@ async function check(id: number, html: string) {
 
 const H1 = 'Acme Pour-Over Kettle';
 
-describe('real price drops alert', () => {
+/*
+ * Real drops where something else in the item's block changed too: new wording,
+ * a counter, or another price. The number cannot be trusted to be this item's,
+ * so the monitor asks instead of alerting.
+ */
+const NEEDS_LOOK = [
+  'review count "N reviews"', 'stock count below price (in section)', 'stock count above price', 'delivery date below price',
+  '"Updated today" text', 'viewer counter', '"N sold" counter', 'rating without word "reviews"', '"N global ratings"',
+  '"Sale" badge appears', '"Was $59" added', '"Save 17%" added', 'h1-level "Deal" label', '[h1 section] stock count changes',
+  '[price-only] + viewer counter', 'selling fast appears', 'hurry, ends tonight', 'lowest price in 30 days',
+  '"New low price!" badge', '"Just N remaining"', 'countdown timer', 'member saving added', 'stock wording changes',
+  '"previously $59" added', '"RRP $59" added'
+];
+
+describe('real price drops', () => {
   const drops = [
     ...scenarios.filter((s) => s.kind === 'drop').map((s) => [s.id, s.before, s.after] as const),
     ...extraDrops.map(([id, a, b]) => [id, { price: '$59.00', ...a }, { price: '$49.00', ...b }] as const)
   ];
-  it.each(drops)('%s', async (_id, before: O, after: O) => {
+  it.each(drops.filter(([id]) => NEEDS_LOOK.includes(id)))('needs a look, no alert: %s', async (_id, before: O, after: O) => {
+    const id = await confirmed(page(before), H1, String(before.price));
+    const out = await check(id, page(after));
+    // No price alert. A stock count in the watched text is still reported as the ordinary change it is.
+    expect(out.titles.filter((t: string) => t.includes('$'))).toEqual([]);
+    expect(out.monitor.item).toMatchObject({ price: String(before.price) });
+    expect(out.monitor.item.problem).toBeTruthy();
+  });
+
+  it.each(drops.filter(([id]) => !NEEDS_LOOK.includes(id)))('alerts: %s', async (_id, before: O, after: O) => {
     const old = String(before.price);
     const now = old.replace('59', '49');
     const id = await confirmed(page(before), H1, old);
@@ -87,15 +110,12 @@ const swaps = [
   ...scenarios.filter((s) => s.kind === 'swap').map((s) => [s.id, s.before, s.after] as const),
   ...extraSwaps.map(([id, a, b]) => [id, { price: '$59.00', ...a }, { price: '$19.00', ...b }] as const)
 ];
-/*
- * Known limit: the page shows the same name for the old and new product (only a
- * picture, a link address or a hidden attribute differs), so there is nothing in
- * the confirmed name to compare. These still alert.
- */
-const SAME_NAME = ['SWAP: variant in data-attr', 'image without alt', 'link address only'];
+/* Confirming the product heading on a size or picture swap: the block's picked
+   option, picture or link changes, so these need a look too. */
+const REFUSED = ['name below the price under a new heading'];
 
 describe('a swapped product does not alert', () => {
-  it.each(swaps.filter(([id]) => !SAME_NAME.includes(id)))('%s', async (name, before: O, after: O) => {
+  it.each(swaps.filter(([id]) => !REFUSED.includes(id)))('%s', async (name, before: O, after: O) => {
     const id = await confirmed(page(before), swapNames[name]!, String(before.price ?? '$59.00'));
     const out = await check(id, page(after));
     expect(out.alertsCreated).toBe(0);
@@ -103,18 +123,15 @@ describe('a swapped product does not alert', () => {
     expect(out.monitor.health.label).toBe('Needs a look');
   });
 
-  /* A size or colour picker marked only by a class: caught when the user
-     confirms the chosen option, not when they confirm the product heading. */
   it.each(swaps.filter(([id]) => ['SWAP: variant picked via class="on"', 'variant by custom class'].includes(id)))(
-    'KNOWN LIMIT, still alerts with the product heading confirmed: %s',
+    'with the product heading confirmed: %s',
     async (_name, before: O, after: O) => {
       const id = await confirmed(page(before), H1, String(before.price ?? '$59.00'));
-      expect((await check(id, page(after))).alertsCreated).toBe(1);
+      expect((await check(id, page(after))).alertsCreated).toBe(0);
     }
   );
 
-  it.each(swaps.filter(([id]) => SAME_NAME.includes(id)))('KNOWN LIMIT, still alerts: %s', async (name, before: O, after: O) => {
-    const id = await confirmed(page(before), swapNames[name]!, String(before.price ?? '$59.00'));
-    expect((await check(id, page(after))).alertsCreated).toBe(1);
+  it.each(swaps.filter(([id]) => REFUSED.includes(id)))('cannot be confirmed, so cannot mislead: %s', async (name, before: O) => {
+    await expect(confirmed(page(before), swapNames[name]!, '$59.00')).rejects.toThrow(/could not tell/);
   });
 });

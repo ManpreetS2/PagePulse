@@ -2,23 +2,23 @@
  * "Confirm item and price": offer the names and prices on a page, remember the
  * two the user picked, and find exactly those again later.
  *
- * The name is found by its exact text, the price by where it sits relative to
- * the name. Anything doubtful is a problem for the user to look at, never a
- * guess.
+ * The name is found by its exact text, the price by the block of text that ties
+ * it to the name (table row and column heading, definition list entry, or the
+ * parts of the page from the name to the price). Anything doubtful is a problem
+ * for the user to look at, never a guess.
  */
-import { parseTree, TEXT_CAP, type TreeNode } from './htmlTree.js';
+import { append, join, parseTree, TEXT_CAP, type TreeNode } from './htmlTree.js';
 import { findPrices, type PriceToken } from './priceText.js';
 import { sha256 } from './textUtils.js';
 
 const NAME_CAP = 150;
-const MAX_NAMES = 60;
-const MAX_PRICES = 30;
+const MAX_NAMES = 150;
+const MAX_PRICES = 100;
+/** More text than this between name and price is not one item's block. */
+const BLOCK_CAP = 5000;
 const MAX_DEPTH = 100;
 const MAX_SAME_NAME = 30;
 const FRONTIER_CAP = 2000;
-const MAX_MATCHES = 100;
-/** A price's parent with less text than this is a wrapper around that price. */
-const WRAPPER_CAP = 200;
 
 export interface ItemCandidate {
   id: string;
@@ -28,6 +28,8 @@ export interface ItemCandidate {
 export interface ItemCandidates {
   names: ItemCandidate[];
   prices: ItemCandidate[];
+  /** The page had more names or prices than are listed. */
+  cut: boolean;
 }
 
 interface Step {
@@ -44,21 +46,27 @@ interface NameLocator {
   /** Section heading the block sits under ("" when none). */
   area: string;
 }
+/**
+ * The price is not found by searching for one. The same block of text must
+ * still be there, identical apart from the price numbers, and the confirmed one
+ * is taken from the same position in it.
+ */
 interface PriceLocator {
-  v: 1;
-  rel: Step[];
-  label: string;
-  unit: string;
-  /** Prices in the price element when confirmed. */
+  v: 2;
+  kind: 'flow' | 'dl' | 'row' | 'column';
+  /** The block with every price replaced by "¤", and what else identifies the item in it. */
+  shape: string;
+  /** Which of the block's prices was confirmed, and how many it has. */
+  at: number;
   count: number;
-  /** Prices in its wrapper, or null when the parent is a large container. */
-  near: number | null;
-  heading: string;
-  /**
-   * Only for a price with no class, id or introducing words: its exact position
-   * among like elements, since nothing else tells it from another price.
-   */
-  at: number[] | null;
+  /** flow: parts from the name to the price, whether the price comes first, and whether the next line is included. */
+  span?: number;
+  before?: boolean;
+  tail?: boolean;
+  /** Tables: the column's heading (row kind) or the row's label (column kind). */
+  key?: string | null;
+  column?: number;
+  cells?: number;
 }
 export interface PriceValue {
   currency: string;
@@ -101,7 +109,8 @@ function pricesIn(page: Page, node: TreeNode): PriceToken[] {
   return found;
 }
 
-const nameText = (n: TreeNode): string => (n.tag === 'img' ? n.alt : n.text);
+const nameText = (n: TreeNode): string =>
+  (n.tag === 'img' ? n.alt : n.text).replace(/\u2063/g, '').replace(/[\u00a0\u2009\u202f]/g, ' ');
 const isShown = (n: TreeNode): boolean => !n.hidden && !n.struck;
 
 function step(n: TreeNode): Step {
@@ -150,19 +159,6 @@ function areaOf(block: TreeNode): string {
   return '';
 }
 
-/** Position among same-tag siblings, for each of the last `depth` steps down to the node. */
-function positions(node: TreeNode, depth: number): number[] {
-  const out: number[] = [];
-  for (let x: TreeNode | null = node; x?.parent && out.length < depth; x = x.parent) {
-    let count = 0;
-    for (let i = 0; i < x.index; i++) if (x.parent.children[i]!.tag === x.tag) count++;
-    out.push(count);
-  }
-  return out;
-}
-
-const isMarked = (steps: Step[]) => steps.some((s) => s.c || s.i);
-
 /* ------------------------------ candidates ------------------------------ */
 
 function key(node: TreeNode, extra: string): string {
@@ -170,7 +166,7 @@ function key(node: TreeNode, extra: string): string {
   return sha256(`${path}|${extra}`).slice(0, 20);
 }
 const nameId = (n: TreeNode) => key(n, nameText(n));
-const priceId = (n: TreeNode, at: number, token: PriceToken) => key(n, `${at}|${token.raw}|${token.label}`);
+const priceId = (n: TreeNode, at: number, token: PriceToken) => key(n, `${at}|${token.raw}`);
 const clip = (text: string) => (text.length > 120 ? `${text.slice(0, 117)}…` : text);
 
 /** Elements that hold each price: more prices than their children account for. */
@@ -190,9 +186,8 @@ function usableName(page: Page, n: TreeNode): boolean {
   const text = nameText(n);
   if (n.depth === 0 || n.depth > MAX_DEPTH || !isShown(n) || text.length < 2 || text.length > NAME_CAP) return false;
   if (n.children.some((c) => isShown(c) && nameText(c) === text)) return false;
-  // A price (with or without "Price:") is not a name.
-  const prices = n.tag === 'img' ? [] : pricesIn(page, n);
-  return !(prices.length && text.replace(prices[0]!.raw, '').replace(/[^\p{L}]/gu, '').length < 8);
+  // Text with a price in it is not a name.
+  return n.tag === 'img' || pricesIn(page, n).length === 0;
 }
 
 function inNav(n: TreeNode): boolean {
@@ -200,23 +195,32 @@ function inNav(n: TreeNode): boolean {
   return false;
 }
 
-function candidatesOf(page: Page): { names: Array<ItemCandidate & { node: TreeNode }>; prices: Array<ItemCandidate & { node: TreeNode; at: number }> } {
+function candidatesOf(page: Page): {
+  names: Array<ItemCandidate & { node: TreeNode }>;
+  prices: Array<ItemCandidate & { node: TreeNode; at: number }>;
+  cut: boolean;
+} {
   const owners = priceOwners(page).filter((n) => !inNav(n));
   const prices: Array<ItemCandidate & { node: TreeNode; at: number }> = [];
+  let cut = false;
   for (const node of owners) {
     const inChildren = node.children.flatMap((c) => pricesIn(page, c).map((p) => p.raw));
     for (const [at, token] of pricesIn(page, node).entries()) {
+      if (token.ambiguous) continue;
       const covered = inChildren.indexOf(token.raw);
       if (covered !== -1) {
         inChildren.splice(covered, 1);
         continue;
       }
-      if (prices.length >= MAX_PRICES) break;
-      const around = node.text === token.raw && node.parent && node.parent.text.length <= WRAPPER_CAP ? node.parent.text : node.text;
+      if (prices.length >= MAX_PRICES) {
+        cut = true;
+        break;
+      }
+      const around = node.text === token.raw && node.parent && node.parent.text.length <= 200 ? node.parent.text : node.text;
       const context = node.heading && node.heading !== node ? `${node.heading.text} — ${around}` : around;
       prices.push({ id: priceId(node, at, token), text: token.raw, context: clip(context), node, at });
     }
-    if (prices.length >= MAX_PRICES) break;
+    if (cut) break;
   }
 
   // Names: main headings first, then the text closest to each price.
@@ -224,14 +228,18 @@ function candidatesOf(page: Page): { names: Array<ItemCandidate & { node: TreeNo
   const picked: TreeNode[] = [];
   const seen = new Set<TreeNode>();
   const add = (n: TreeNode): boolean => {
-    if (seen.has(n) || picked.length >= MAX_NAMES || !usableName(page, n) || inNav(n)) return false;
+    if (seen.has(n) || !usableName(page, n) || inNav(n)) return false;
+    if (picked.length >= MAX_NAMES) {
+      cut = true;
+      return false;
+    }
     seen.add(n);
     picked.push(n);
     return true;
   };
   let headings = 0;
   for (const n of page.nodes) if ((n.tag === 'h1' || n.itemprop === 'name') && headings < 10 && add(n)) headings++;
-  for (const price of prices.slice(0, 12)) {
+  for (const price of prices) {
     const at = position.get(price.node)!;
     for (let i = at - 1, found = 0, seenSteps = 0; i > 0 && found < 8 && seenSteps < 200; i--, seenSteps++) {
       if (add(page.nodes[i]!)) found++;
@@ -250,17 +258,250 @@ function candidatesOf(page: Page): { names: Array<ItemCandidate & { node: TreeNo
       node.tag === 'title' ? 'Browser tab title' : node.tag === 'img' ? 'Picture description' : clip(node.heading && node.heading !== node ? `Under “${node.heading.text}”` : ''),
     node
   }));
-  return { names, prices };
+  return { names, prices, cut };
 }
 
 export function findItemCandidates(html: string): ItemCandidates {
-  const { names, prices } = candidatesOf(load(html));
-  if (prices.length === 0) return { names: [], prices: [] };
+  const { names, prices, cut } = candidatesOf(load(html));
+  if (prices.length === 0) return { names: [], prices: [], cut: false };
   const plain = ({ id, text, context }: ItemCandidate) => ({ id, text, context });
-  return { names: names.map(plain), prices: prices.map(plain) };
+  return { names: names.map(plain), prices: prices.map(plain), cut };
+}
+
+/* ------------------------------ the block ------------------------------- */
+
+type Part = string | TreeNode;
+
+const closest = (n: TreeNode | null, ...tags: string[]): TreeNode | null => {
+  while (n && !tags.includes(n.tag)) n = n.parent;
+  return n;
+};
+const within = (n: TreeNode | null, ancestor: TreeNode): boolean => {
+  while (n && n !== ancestor) n = n.parent;
+  return n === ancestor;
+};
+/** Text or an element that a reader sees something of. */
+const seen = (p: Part): boolean =>
+  typeof p === 'string' ? p.trim() !== '' : isShown(p) && (p.text !== '' || identityMarks([p]).length > 0);
+
+/** Everything visible in the parts, however long, up to BLOCK_CAP; null when longer. */
+function blockText(parts: Part[], parent: TreeNode, mark?: TreeNode): string | null {
+  let text = '';
+  const todo: Array<{ part: Part; parent: TreeNode } | { close: TreeNode }> = [];
+  for (let i = parts.length - 1; i >= 0; i--) todo.push({ part: parts[i]!, parent });
+  while (todo.length) {
+    const next = todo.pop()!;
+    if ('close' in next) {
+      text += ' ';
+      continue;
+    }
+    const { part } = next;
+    if (typeof part === 'string') {
+      text = append(text, part, next.parent);
+    } else if (!part.hidden && (!part.struck || next.parent.struck)) {
+      if (part === mark) text += '\u0001';
+      if (part.text.length <= TEXT_CAP) {
+        if (!mark || !within(mark, part) || part === mark) {
+          text = join(text, part, part.text);
+          continue;
+        }
+      }
+      text += ' ';
+      todo.push({ close: part });
+      for (let i = part.parts.length - 1; i >= 0; i--) todo.push({ part: part.parts[i]!, parent: part });
+    }
+    if (text.length > BLOCK_CAP) return null;
+  }
+  return text.replace(/[\t\n\f\r ]+/g, ' ').trim();
+}
+
+const OPTION = new Set(['li', 'button', 'label', 'option', 'a', 'input']);
+const PICKED = ['checked', 'selected', 'aria-checked', 'aria-selected', 'aria-pressed', 'aria-current'];
+const address = (url: string) => url.split(/[?;]/)[0]!.slice(0, 200);
+const state = (n: TreeNode) =>
+  [n.classes.join('.'), ...PICKED.map((a) => n.attrs.get(a) ?? '-')].join(',');
+
+/**
+ * What says which item a block is about without being text: pictures, links,
+ * product codes, and which size or colour is picked.
+ */
+function identityMarks(parts: Part[]): string[] {
+  const marks: string[] = [];
+  const todo = parts.filter((p): p is TreeNode => typeof p !== 'string').reverse();
+  for (let visited = 0; todo.length && visited < FRONTIER_CAP; visited++) {
+    const n = todo.pop()!;
+    if (!isShown(n)) continue;
+    if (n.tag === 'img') marks.push(`img ${n.alt} ${address(n.attrs.get('src') ?? '')}`);
+    if (n.tag === 'a' && n.attrs.has('href')) marks.push(`link ${address(n.attrs.get('href')!)}`);
+    for (const [attr, value] of n.attrs) if (attr.startsWith('data-')) marks.push(`${attr} ${value}`);
+    // A ticked or selected control, wherever it sits.
+    const on = PICKED.filter((a) => n.attrs.has(a)).map((a) => `${a}=${n.attrs.get(a)}`);
+    if (on.length) marks.push(`on ${on.join()} ${(n.text || n.parent?.text || '').slice(0, 60)}`);
+    if (n.tag === 'input' && /sku|variant|product/i.test(n.attrs.get('name') ?? '')) marks.push(`code ${n.attrs.get('value') ?? ''}`);
+    // Options marked differently from each other show which one is picked.
+    const groups = new Map<string, TreeNode[]>();
+    for (const c of n.children) {
+      if (!OPTION.has(c.tag)) continue;
+      const group = groups.get(c.tag);
+      if (group) group.push(c);
+      else groups.set(c.tag, [c]);
+    }
+    for (const group of groups.values()) {
+      if (group.length < 2 || group.length > 50) continue;
+      const states = group.map(state);
+      if (new Set(states).size > 1) marks.push(`picked ${states.join('|')}`);
+    }
+    for (let i = n.children.length - 1; i >= 0; i--) todo.push(n.children[i]!);
+  }
+  return marks;
+}
+
+interface Block {
+  shape: string;
+  tokens: PriceToken[];
+  /** Tokens before the marked price element. */
+  lead: number;
+  /** Nothing but position tells two of the prices apart. */
+  interchangeable: boolean;
+}
+
+/** The block's prices, and its text and marks with the prices blanked out. */
+function blockOf(parts: Part[], parent: TreeNode, extra: string[] = [], mark?: TreeNode): Block | null {
+  const marked = blockText(parts, parent, mark);
+  if (marked === null) return null;
+  const split = marked.indexOf('\u0001');
+  const text = marked.replace('\u0001', '').replace(/[\t\n\f\r ]+/g, ' ').trim();
+  const tokens = findPrices(text);
+  let blank = '';
+  let end = 0;
+  for (const t of tokens) {
+    blank += `${text.slice(end, t.start)}¤`;
+    end = t.start + t.raw.length;
+  }
+  blank += text.slice(end);
+  // With several prices, their markup says which is which (was / now).
+  const roles = tokens.length > 1 ? priceClasses(parts) : [];
+  const shape = JSON.stringify([blank, identityMarks(parts), roles, extra]);
+  const bare = tokens.slice(1).some((t, i) => !/\S/.test(text.slice(tokens[i]!.start + tokens[i]!.raw.length, t.start)));
+  return { shape, tokens, interchangeable: bare && new Set(roles).size < 2, lead: split < 0 ? 0 : findPrices(marked.slice(0, split)).length };
+}
+
+function priceClasses(parts: Part[]): string[] {
+  const out: string[] = [];
+  const todo = parts.filter((p): p is TreeNode => typeof p !== 'string').reverse();
+  for (let visited = 0; todo.length && visited < FRONTIER_CAP; visited++) {
+    const n = todo.pop()!;
+    if (!isShown(n)) continue;
+    const only = n.text.length <= 40 ? findPrices(n.text) : [];
+    if (only.length === 1 && only[0]!.raw === n.text) out.push(n.classes.join('.'));
+    for (let i = n.children.length - 1; i >= 0; i--) todo.push(n.children[i]!);
+  }
+  return out;
+}
+
+/** The child of `ancestor` that is, or holds, `node`. */
+function childToward(ancestor: TreeNode, node: TreeNode): TreeNode {
+  while (node.parent !== ancestor) node = node.parent!;
+  return node;
+}
+
+/** Name before price (or after it) inside one block of the page. */
+function flowParts(
+  block: TreeNode,
+  name: TreeNode,
+  span: number,
+  before: boolean,
+  tail: boolean
+): { parts: Part[]; box: Part | null } | null {
+  if (name === block) return { parts: [block], box: block };
+  const shown = block.parts.filter(seen);
+  const i = shown.indexOf(childToward(block, name));
+  if (i < 0) return null;
+  const j = before ? i - span : i + span;
+  const box = shown[j];
+  if (box === undefined) return null;
+  const parts = shown.slice(Math.min(i, j), Math.max(i, j) + 1);
+  const next = tail ? shown[j + 1] : undefined;
+  if (next !== undefined) parts.push(next);
+  return { parts, box };
+}
+
+function definitionParts(dt: TreeNode): Part[] {
+  const siblings = dt.parent!.children;
+  const parts: Part[] = [dt];
+  for (let i = dt.index + 1; i < siblings.length && siblings[i]!.tag !== 'dt'; i++) {
+    if (seen(siblings[i]!)) parts.push(siblings[i]!);
+  }
+  return parts;
+}
+
+interface Table {
+  rows: TreeNode[][];
+  header: TreeNode[] | null;
+}
+
+function readTable(table: TreeNode): Table | null {
+  const rows: TreeNode[][] = [];
+  const todo = [...table.children].reverse();
+  let spans = false;
+  while (todo.length) {
+    const n = todo.pop()!;
+    if (n.tag === 'tr') {
+      const cells = n.children.filter((c) => (c.tag === 'td' || c.tag === 'th') && isShown(c));
+      spans ||= cells.some((c) => Number(c.attrs.get('colspan') ?? 1) > 1 || Number(c.attrs.get('rowspan') ?? 1) > 1);
+      rows.push(cells);
+    } else if (n.tag !== 'table') {
+      for (let i = n.children.length - 1; i >= 0; i--) todo.push(n.children[i]!);
+    }
+  }
+  // Merged cells make "which column" a guess.
+  if (spans || rows.length === 0) return null;
+  const first = rows[0]!;
+  const isHeader = first.every((c) => c.tag === 'th') || first[0]?.parent?.parent?.tag === 'thead';
+  return { rows, header: isHeader ? first : null };
+}
+
+const cellText = (c: TreeNode) => nameText(c);
+const priceCells = (page: Page, row: TreeNode[]) => row.filter((c) => pricesIn(page, c).length > 0);
+
+/** Row and column of the price for a name found in a table, following its headings. */
+function tableCells(page: Page, name: TreeNode, loc: PriceLocator): { price: TreeNode; extra: string[] } | null {
+  const nameCell = closest(name, 'td', 'th');
+  const table = nameCell && closest(nameCell, 'table');
+  const data = table && readTable(table);
+  if (!nameCell || !data) return null;
+  const row = data.rows.find((r) => r.includes(nameCell));
+  if (!row) return null;
+
+  if (loc.kind === 'row') {
+    let column = loc.column!;
+    if (loc.key !== null) {
+      const headings = data.header?.map(cellText) ?? [];
+      column = headings.indexOf(loc.key!);
+      if (column < 0 || headings.lastIndexOf(loc.key!) !== column || data.header!.length !== row.length) return null;
+    } else if (data.header || row.length !== loc.cells || priceCells(page, row).length !== 1) {
+      return null;
+    }
+    const price = row[column];
+    if (!price || price === nameCell) return null;
+    // The rest of the row, in any order, apart from other prices.
+    const others = row.filter((c) => c !== price && pricesIn(page, c).length === 0).map(cellText);
+    return { price, extra: others.sort() };
+  }
+
+  // The name heads a column.
+  if (row !== data.rows[0] || data.rows[0]!.map(cellText).filter((t) => t === cellText(nameCell)).length !== 1) return null;
+  const column = row.indexOf(nameCell);
+  const body = data.rows.slice(1).filter((r) => r.length === row.length);
+  const rows = loc.key === null ? body.filter((r) => priceCells(page, [r[column]!]).length) : body.filter((r) => cellText(r[0]!) === loc.key);
+  const price = rows.length === 1 ? rows[0]![column] : undefined;
+  return price ? { price, extra: [loc.key ?? ''] } : null;
 }
 
 /* ------------------------------- confirm -------------------------------- */
+
+const UNSURE =
+  'PagePulse could not tell for certain that this price belongs to this item and would be found again. Choose a different one or skip.';
 
 /** Turn the user's two choices into what is saved on the monitor. */
 export function confirmItem(html: string, choice: { nameId: string; priceId: string }): ItemColumns {
@@ -269,16 +510,15 @@ export function confirmItem(html: string, choice: { nameId: string; priceId: str
   const name = names.find((c) => c.id === choice.nameId);
   const price = prices.find((c) => c.id === choice.priceId);
   if (!name || !price) throw new ItemSelectionError('The page changed since it was read. Choose the item and price again.');
+  const unsure = () => new ItemSelectionError(UNSURE);
+
+  const token = pricesIn(page, price.node)[price.at]!;
+  if (token.range) throw new ItemSelectionError('That is a price range, not one price. Choose a single price or skip.');
 
   const nameChain = chain(name.node);
   const priceChain = chain(price.node);
   let shared = 0;
   while (shared < nameChain.length && shared < priceChain.length && nameChain[shared] === priceChain[shared]) shared++;
-  const tokens = pricesIn(page, price.node);
-  const token = tokens[price.at]!;
-  if (token.range) throw new ItemSelectionError('That is a price range, not one price. Choose a single price or skip.');
-  const wrapper = price.node.parent;
-
   const block = nameChain[shared - 1] ?? page.nodes[0]!;
   const nameLocator: NameLocator = {
     v: 1,
@@ -286,38 +526,86 @@ export function confirmItem(html: string, choice: { nameId: string; priceId: str
     rel: nameChain.slice(shared).map(step),
     area: areaOf(block)
   };
-  const rel = priceChain.slice(shared).map(step);
-  const priceLocator: PriceLocator = {
-    v: 1,
-    rel,
-    label: token.label,
-    unit: token.unit,
-    count: tokens.length,
-    near: wrapper && wrapper.text.length <= WRAPPER_CAP ? pricesIn(page, wrapper).length : null,
-    heading: price.node.heading?.text ?? '',
-    at: isMarked(rel.length ? rel : nameLocator.home.slice(-1)) || token.label ? null : positions(price.node, rel.length || 1)
-  };
+
+  const nameCell = closest(name.node, 'td', 'th');
+  const priceCell = closest(price.node, 'td', 'th');
+  const dt = closest(name.node, 'dt');
+  const dd = closest(price.node, 'dd');
+  let loc: PriceLocator;
+  let built: Block | null;
+
+  if (nameCell && priceCell && nameCell !== priceCell && closest(nameCell, 'table') === closest(priceCell, 'table')) {
+    const data = readTable(closest(nameCell, 'table')!);
+    if (!data) throw unsure();
+    const row = data.rows.find((r) => r.includes(priceCell))!;
+    const column = row.indexOf(priceCell);
+    if (row.includes(nameCell)) {
+      const key = data.header && data.header !== row ? cellText(data.header[column]!) : null;
+      loc = { v: 2, kind: 'row', shape: '', at: 0, count: 0, key, column, cells: row.length };
+    } else {
+      const label = row[0] !== priceCell && pricesIn(page, row[0]!).length === 0 ? cellText(row[0]!) : '';
+      loc = { v: 2, kind: 'column', shape: '', at: 0, count: 0, key: label || null };
+    }
+    const cells = tableCells(page, name.node, loc);
+    if (!cells || cells.price !== priceCell) throw unsure();
+    built = blockOf([priceCell], priceCell.parent!, cells.extra, price.node);
+  } else if (dt && dd && dt.parent === dd.parent) {
+    const parts = definitionParts(dt);
+    if (!parts.includes(dd)) throw unsure();
+    loc = { v: 2, kind: 'dl', shape: '', at: 0, count: 0 };
+    built = blockOf(parts, dt.parent!, [], price.node);
+  } else {
+    let span = 0;
+    let before = false;
+    let tail = false;
+    let parent = block;
+    if (price.node === block || name.node === block) {
+      // Name and price share one element: that element is the block.
+      parent = block.parent!;
+      built = blockOf([block], parent, [], price.node);
+    } else {
+      const shown = block.parts.filter(seen);
+      const nameChild = childToward(block, name.node);
+      const box = childToward(block, price.node);
+      const i = shown.indexOf(nameChild);
+      const j = shown.indexOf(box);
+      before = j < i;
+      span = Math.abs(j - i);
+      // Among several priced neighbours, a price ahead of the name could be the previous item's.
+      const priced = block.children.filter((c) => pricesIn(page, c).length || c.text.length > TEXT_CAP);
+      if (i < 0 || j < 0 || (before && priced.length > 1)) throw unsure();
+      // A price on a line of its own has no context but its neighbours.
+      const next = shown[j + 1];
+      tail = !before && box === price.node && next !== undefined && (typeof next === 'string' || next.tag !== nameChild.tag);
+      const flow = flowParts(block, name.node, span, before, tail)!;
+      built = blockOf(flow.parts, block, [], price.node);
+    }
+    loc = { v: 2, kind: 'flow', shape: '', at: 0, count: 0, span, before, tail };
+  }
+  if (!built) throw new ItemSelectionError('There is too much text between this name and price to tie them together. Choose another or skip.');
+
+  // Two prices with no words or markup between them could trade places unnoticed.
+  if (built.tokens.length > 1 && built.interchangeable) throw unsure();
+  loc.shape = built.shape;
+  loc.at = built.lead + price.at;
+  loc.count = built.tokens.length;
   const value: PriceValue = { currency: token.currency, amount: token.amount, text: token.raw };
   const columns: ItemColumns = {
     itemName: name.text,
     itemNameLocator: JSON.stringify(nameLocator),
-    itemPriceLocator: JSON.stringify(priceLocator),
+    itemPriceLocator: JSON.stringify(loc),
     itemPrice: JSON.stringify(value)
   };
 
   // Only accept a choice that the next check can find again on this same page.
   const again = locate(page, columns);
-  if (!again.ok || again.node !== price.node || again.token.start !== token.start) {
-    throw new ItemSelectionError(
-      'PagePulse could not tell this item and price apart from others on the page, so it would not be reliable. Choose a different one or skip.'
-    );
-  }
+  if (!again.ok || again.token.amount !== token.amount || again.token.raw !== token.raw) throw unsure();
   return columns;
 }
 
 /* --------------------------------- read --------------------------------- */
 
-type Located = { ok: true; node: TreeNode; token: PriceToken } | { ok: false; problem: string };
+type Located = { ok: true; token: PriceToken } | { ok: false; problem: string };
 
 function locate(page: Page, item: ItemColumns): Located {
   const nameLoc = JSON.parse(item.itemNameLocator) as NameLocator;
@@ -332,7 +620,7 @@ function locate(page: Page, item: ItemColumns): Located {
   if (named.length === 0) return fail(`The name “${name}” is no longer on the page.`);
   if (named.length > MAX_SAME_NAME) return fail(`“${name}” appears too many times to tell which one is yours.`);
 
-  const slots: Array<{ block: TreeNode; home: boolean }> = [];
+  const slots: Array<{ block: TreeNode; node: TreeNode; home: boolean }> = [];
   for (const node of named) {
     let block: TreeNode | null = node;
     let matches = true;
@@ -344,82 +632,55 @@ function locate(page: Page, item: ItemColumns): Located {
     if (!matches || !block || areaOf(block) !== nameLoc.area) continue;
     const up = chain(block);
     const home = up.length === nameLoc.home.length && up.every((n, i) => n.tag === nameLoc.home[i]!.t && fits(n, nameLoc.home[i]!));
-    slots.push({ block, home });
+    slots.push({ block, node, home });
   }
 
   const atHome = slots.filter((s) => s.home);
-  let block: TreeNode;
+  let slot: (typeof slots)[number];
   if (atHome.length === 1) {
-    block = atHome[0]!.block;
+    slot = atHome[0]!;
   } else if (atHome.length > 1) {
     return fail(`There is more than one “${name}” on the page now.`);
   } else {
     // Moved: only follow it when nothing else could be meant.
     const elsewhere = named.filter((n) => n.tag !== 'title');
-    const homes = descend([page.nodes[0]!], nameLoc.home, true);
-    const taken = homes.some((h) => descend([h], nameLoc.rel, true).length > 0 && descend([h], loc.rel, true).length > 0);
+    const taken = descend([page.nodes[0]!], nameLoc.home, true).some((h) => descend([h], nameLoc.rel, true).length > 0);
     if (slots.length !== 1 || elsewhere.length > 1 || taken) {
       return fail(`“${name}” is not where it was, and PagePulse cannot be sure which item is yours.`);
     }
-    block = slots[0]!.block;
+    slot = slots[0]!;
   }
 
-  const priced = descend([block], loc.rel, false).filter((n) => pricesIn(page, n).length > 0);
-  // Every step below the block, or the block itself, must still carry its classes.
-  const sameShape = priced.filter((n) => {
-    let x: TreeNode | null = n;
-    for (let i = loc.rel.length - 1; i >= 0 && x; i--, x = x.parent) if (!fits(x, loc.rel[i]!)) return false;
-    return true;
-  });
-  const classesLost = sameShape.length === 0;
-  const tier = classesLost ? priced : sameShape;
-  const own = loc.rel.length ? loc.rel : nameLoc.home.slice(-1);
-  const marked = isMarked(own);
-
-  let matches = tier.flatMap((node) =>
-    pricesIn(page, node)
-      .filter((t) => t.label === loc.label && t.unit === loc.unit)
-      .map((token) => ({ node, token }))
-  );
-  // Without its classes, only a price still introduced by the same words counts.
-  if (classesLost && marked && !loc.label) matches = [];
-  if (matches.length > MAX_MATCHES) return fail(`Too many prices could be the one for “${name}”.`);
-  const at = loc.at;
-  if (at) matches = matches.filter((m) => positions(m.node, at.length).join() === at.join());
-
-  if (matches.length === 0 && marked && !classesLost && tier.length === 1 && loc.count === 1) {
-    // Same marked element, one price, new wording: accept only a clear rewrite
-    // ("Sale price:"), or one that shows the old price struck through.
-    const node = tier[0]!;
-    const tokens = pricesIn(page, node);
-    const struckOld = descendants(node).some(
-      (d) => d.struck && findPrices(d.text).some((t) => t.currency === before.currency && t.amount === before.amount)
-    );
-    const token = tokens[0]!;
-    if (tokens.length === 1 && token.unit === loc.unit && (struckOld || (loc.label !== '' && token.label.includes(loc.label)))) {
-      matches = [{ node, token }];
-    }
+  const missing = fail(`PagePulse cannot find the price for “${name}” where it was.`);
+  let block: Block | null = null;
+  if (loc.kind === 'row' || loc.kind === 'column') {
+    const cells = tableCells(page, slot.node, loc);
+    if (cells) block = blockOf([cells.price], cells.price.parent!, cells.extra);
+  } else if (loc.kind === 'dl') {
+    const dt = closest(slot.node, 'dt');
+    if (dt) block = blockOf(definitionParts(dt), dt.parent!);
+  } else if (slot.node === slot.block || loc.span === 0) {
+    block = blockOf([slot.block], slot.block.parent!);
+  } else {
+    const flow = flowParts(slot.block, slot.node, loc.span!, loc.before!, loc.tail!);
+    if (flow) block = blockOf(flow.parts, slot.block);
   }
+  if (!block) return missing;
 
-  if (matches.length === 0) return fail(`PagePulse cannot find the price for “${name}” where it was.`);
-  if (matches.length > 1) return fail(`There is now more than one price that could be the one for “${name}”.`);
-  const { node, token } = matches[0]!;
-  if (token.range) return fail(`The price for “${name}” is now a range.`);
-  if ((node.heading?.text ?? '') !== loc.heading) return fail(`The part of the page around the price for “${name}” changed.`);
+  const token = block.tokens[loc.at];
+  if (!token) return missing;
   if (token.currency !== before.currency) {
     return fail(`The price for “${name}” changed currency (${before.text} → ${token.raw}).`);
   }
-  const wrapper = node.parent;
-  if (loc.near !== null && token.amount === before.amount && wrapper && pricesIn(page, wrapper).length !== loc.near) {
-    return fail(`Another price appeared or disappeared next to the one for “${name}”.`);
+  if (token.ambiguous) return fail(`PagePulse cannot read the price for “${name}” for certain.`);
+  if (token.range) return fail(`The price for “${name}” is now a range.`);
+  if (block.tokens.length !== loc.count) return fail(`Another price appeared or disappeared next to the one for “${name}”.`);
+  // New wording around an unchanged price raises nothing. A different number there
+  // is only believed when everything else about the block is as it was.
+  if (block.shape !== loc.shape && token.amount !== before.amount) {
+    return fail(`The text around the price for “${name}” changed, so the new number may not be its price.`);
   }
-  return { ok: true, node, token };
-}
-
-function descendants(node: TreeNode): TreeNode[] {
-  const out: TreeNode[] = [...node.children];
-  for (let i = 0; i < out.length && out.length < FRONTIER_CAP; i++) for (const c of out[i]!.children) out.push(c);
-  return out;
+  return { ok: true, token };
 }
 
 /** Find the confirmed item on a freshly fetched page. */
