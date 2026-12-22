@@ -170,7 +170,7 @@ In production, Express serves the built client from `client/dist`.
 
 | Layer | Stack |
 | --- | --- |
-| Frontend | React 18, TypeScript, Vite, Tailwind CSS, React Router, Lucide, Recharts |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS, React Router, Lucide, Recharts |
 | Backend | Node.js, Express, TypeScript, better-sqlite3, Zod, Cheerio, Mozilla Readability + JSDOM, node-cron, Nodemailer (optional) |
 | Testing | Vitest, Supertest |
 | Packaging | npm workspaces |
@@ -197,7 +197,7 @@ npm run db:seed      # reset Evaluation Lab pages to baseline (optional)
 npm run dev          # API on :3000, Vite client on :5173
 ```
 
-> Vitest 4 peers are satisfied by `vite@^6.4.4` on both workspaces — there is no `.npmrc legacy-peer-deps`. Prefer `npm ci`. Regenerating the lockfile from scratch on npm 10 can hit an arborist `edgesOut` bug; use npm ≥ 11 for lockfile regeneration (see `docs/audit/findings-2026-10-18.md`). `npm audit` is clean after the v1.1.1 dependency hardening.
+> There is no `.npmrc legacy-peer-deps`. Prefer `npm ci`. Regenerating the lockfile from scratch on npm 10 can hit an arborist `edgesOut` bug; use npm ≥ 11 for lockfile regeneration (see `docs/audit/findings-2026-10-18.md`). `npm audit` is clean after the v1.1.1 dependency hardening.
 
 Useful scripts:
 
@@ -207,7 +207,6 @@ Useful scripts:
 | `npm run dev:server` | Backend only (`tsx watch`) |
 | `npm run dev:client` | Frontend only (Vite) |
 | `npm run typecheck` | TypeScript checks for both packages |
-| `npm test` | Unit + integration tests |
 | `npm run test:eval` | Deterministic evaluation suite only |
 | `npm test` | Unit + integration + guided-demo tests |
 | `npm run db:init` / `npm run db:seed` | Database initialize / lab baseline reset |
@@ -219,7 +218,7 @@ On the dashboard, **Load sample monitors** creates demo monitors against the bui
 
 ## Environment Variables
 
-See [`.env.example`](.env.example). Every variable is optional for core use.
+Every variable is optional for core use. PagePulse does not read a `.env` file: set variables in your shell, for example `PORT=4000 npm start`. [`.env.example`](.env.example) lists them.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
