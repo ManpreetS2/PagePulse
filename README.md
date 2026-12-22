@@ -188,7 +188,7 @@ In production, Express serves the built client from `client/dist`.
 
 ## Local Development
 
-Requires **Node.js 20.19+ or 22.12+**. No Docker, external database, Redis, or API key is required.
+Requires **Node.js 22.22.2 or newer** (on Node 24, 24.15 or newer). No Docker, external database, Redis, or API key is required.
 
 ```bash
 npm ci               # clean install from the lockfile (no legacy-peer-deps)
