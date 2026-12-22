@@ -27,9 +27,10 @@ const TIME_RE = /\b(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?\b/gi;
 const PRICE_RE = /(?:\$|us\$|usd\s?|€|£)\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\b/gi;
 const PERCENT_RE = /\b(\d{1,3}(?:\.\d{1,2})?)\s?%/g;
 const GPA_RE = /\b([0-4]\.\d{1,2})\b/g;
-const EMAIL_RE = /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g;
+// Repetitions are bounded so that long runs of text cannot make matching quadratic.
+const EMAIL_RE = /\b[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,190}\b/g;
 const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g;
-const QUANTITY_RE = /\b(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s+(credits?|units?|semester|quarter|hours?|days?|weeks?|years?|students?|letters?|recommendations?|words?|pages?|items?|seats?|spots?)\b/gi;
+const QUANTITY_RE = /\b(\d{1,4}(?:,\d{3}){0,6}(?:\.\d{1,2})?)\s+(credits?|units?|semester|quarter|hours?|days?|weeks?|years?|students?|letters?|recommendations?|words?|pages?|items?|seats?|spots?)\b/gi;
 
 const AVAILABLE_RE = /\b(in stock|available now|back in stock|available|restocked)\b/i;
 const UNAVAILABLE_RE = /\b(out of stock|sold out|unavailable|discontinued|backordered|not available|currently not available)\b/i;
@@ -107,10 +108,12 @@ function execAll(re: RegExp, text: string): RegExpExecArray[] {
   return out;
 }
 
+const MAX_FACT_SENTENCE = 300;
+
 export function extractFactsFromSentence(sentence: string): Fact[] {
   const facts: Fact[] = [];
 
-  facts.push(...extractDates(sentence));
+  for (const fact of extractDates(sentence)) facts.push(fact);
 
   for (const m of execAll(PRICE_RE, sentence)) {
     const num = Number(m[1]!.replace(/,/g, ''));
@@ -174,6 +177,13 @@ export function extractFactsFromSentence(sentence: string): Fact[] {
     });
   }
 
+  // Every fact keeps its sentence, so on one very long line the saved facts
+  // would grow with the square of its length. It is only shown as a tooltip.
+  if (sentence.length > MAX_FACT_SENTENCE) {
+    const short = `${sentence.slice(0, MAX_FACT_SENTENCE - 1)}…`;
+    for (const fact of facts) fact.sentence = short;
+  }
+
   return facts;
 }
 
@@ -181,7 +191,8 @@ export function extractFactsFromSentence(sentence: string): Fact[] {
 export function extractFacts(text: string): Fact[] {
   const facts: Fact[] = [];
   for (const sentence of splitSentences(text)) {
-    facts.push(...extractFactsFromSentence(sentence));
+    // Not push(...list): a very long line can hold more facts than a call can take.
+    for (const fact of extractFactsFromSentence(sentence)) facts.push(fact);
   }
   return facts;
 }

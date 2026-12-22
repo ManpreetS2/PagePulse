@@ -12,12 +12,11 @@
  */
 import { getDb } from '../db.js';
 import { config } from '../config.js';
-import type { ChangeRow, CheckFrequency, Fact, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
+import type { ChangeRow, CheckFrequency, CleanedPage, DetectedChange, Fact, MeaningResult, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
 import { fetchPage } from './fetcher.js';
-import { cleanPage } from './cleaner.js';
+import { cleanPageSafely, diffSectionTextSafely, PageTooComplexToReadError, VersionsTooBigToCompareError } from './cleanRunner.js';
 import { extractFacts, summarizeFacts } from './extract.js';
 import { matchSectionToBaseline, SECTION_MATCH_MIN_CONFIDENCE } from './sectionMatch.js';
-import { diffSectionText } from './diffEngine.js';
 import { getComparisonProvider } from './meaning.js';
 import { matchIntent, parseIntent } from './intent.js';
 import { sha256 } from './textUtils.js';
@@ -115,6 +114,18 @@ function lastGoodSnapshot(monitorId: number): SnapshotRow | undefined {
     .get(monitorId) as SnapshotRow | undefined;
 }
 
+/** Was a comparison with this version already given up on? */
+function failedComparisonSince(monitorId: number, snapshotId: number): boolean {
+  return Boolean(
+    getDb()
+      .prepare(
+        `SELECT 1 FROM snapshots WHERE monitorId = ? AND id > ? AND fetchStatus = 'unsupported'
+         AND fetchDetails LIKE 'PagePulse could not compare%' LIMIT 1`
+      )
+      .get(monitorId, snapshotId)
+  );
+}
+
 function saveSnapshot(s: Omit<SnapshotRow, 'id' | 'retrievalTime'>): number {
   const result = getDb()
     .prepare(
@@ -199,6 +210,20 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
       fetchResult = await fetchPage(monitor.url);
     }
 
+    // A page too complex to clean has no readable sections. A confirmed item is
+    // still checked: it is read by its own parser, which stays fast.
+    let cleanedPage: CleanedPage | null = null;
+    let tooComplex: string | null = null;
+    if (fetchResult.status === 'ok') {
+      try {
+        cleanedPage = await cleanPageSafely(fetchResult.html, fetchResult.finalUrl);
+      } catch (err) {
+        if (!(err instanceof PageTooComplexToReadError)) throw err;
+        tooComplex = err.message;
+        cleanedPage = { title: '', finalUrl: fetchResult.finalUrl, sections: [], fullText: '' };
+      }
+    }
+
     monitor = readMonitor(monitorId);
     if (!monitor) return deletedOutcome();
     let { paused, nextCheckAt } = scheduleAfterCheck(monitor);
@@ -245,7 +270,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     }
 
     // ---- Clean + match section ----
-    const cleaned = cleanPage(fetchResult.html, fetchResult.finalUrl);
+    const cleaned = cleanedPage!;
     let intent = parseIntentJson(monitor);
     const previous = lastGoodSnapshot(monitorId);
     const baselineFacts: Fact[] = previous ? safeParseFacts(previous.extractedFacts) : [];
@@ -263,7 +288,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
         failureCount: 0,
         lastCheckedAt: now,
         nextCheckAt,
-        lastError: 'No readable sections were found on the page.',
+        lastError: tooComplex ?? 'No readable sections were found on the page.',
         lastFetchDurationMs: durationMs,
         lastCheckSummary: 'uncertain'
       });
@@ -276,19 +301,28 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
         normalizedText: '',
         extractedFacts: '[]',
         contentHash: sha256(cleaned.fullText),
-        fetchStatus: 'ok',
-        fetchDetails: 'Page fetched, but no readable sections were found.',
+        // Not 'ok' when refused, so it never becomes the version later checks compare with.
+        fetchStatus: tooComplex ? 'unsupported' : 'ok',
+        fetchDetails: tooComplex ?? 'Page fetched, but no readable sections were found.',
         sectionMatchConfidence: 0
       });
-      createNotification(monitorId, null, `Needs review: ${monitor.name}`, 'The page was fetched but PagePulse could not find readable sections to compare. Review the monitor.');
+      // A page that stays too complex is reported once, not at every check.
+      if (!tooComplex || monitor.lastError !== tooComplex) {
+        createNotification(
+          monitorId,
+          null,
+          `Needs review: ${monitor.name}`,
+          tooComplex ?? 'The page was fetched but PagePulse could not find readable sections to compare. Review the monitor.'
+        );
+      }
       const item = checkConfirmedItem(monitor, itemAtStart, fetchResult.html, previous?.id ?? snapshotId, snapshotId);
-      return emptyOutcome('uncertain', 'No readable sections found.', { snapshotId, ...item });
+      return emptyOutcome('uncertain', tooComplex ?? 'No readable sections found.', { snapshotId, ...item });
     }
 
     const sectionText = match.section.text;
     const facts = extractFacts(sectionText);
     const contentHash = sha256(`${match.section.heading}\n${sectionText}`);
-    const snapshotId = saveSnapshot({
+    const snapshot = {
       monitorId,
       pageTitle: cleaned.title,
       finalUrl: fetchResult.finalUrl,
@@ -297,13 +331,14 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
       normalizedText: sectionText.toLowerCase(),
       extractedFacts: JSON.stringify(facts),
       contentHash,
-      fetchStatus: 'ok',
+      fetchStatus: 'ok' as const,
       fetchDetails: `${fetchResult.details} Section match: ${match.reason}.`,
       sectionMatchConfidence: match.confidence
-    });
+    };
 
     // ---- Low-confidence section match → uncertain, no confident alerts ----
     if (match.confidence < SECTION_MATCH_MIN_CONFIDENCE) {
+      const snapshotId = saveSnapshot(snapshot);
       updateMonitor(monitorId, {
         status: paused ? 'paused' : 'uncertain',
         failureCount: 0,
@@ -325,6 +360,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     // ---- First check ever (baseline just saved at creation) ----
     if (!previous) {
+      const snapshotId = saveSnapshot(snapshot);
       updateMonitor(monitorId, {
         status: paused ? 'paused' : 'healthy',
         failureCount: 0,
@@ -342,6 +378,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
 
     // ---- Nothing changed at all ----
     if (previous.contentHash === contentHash) {
+      const snapshotId = saveSnapshot(snapshot);
       updateMonitor(monitorId, {
         status: paused ? 'paused' : 'healthy',
         failureCount: 0,
@@ -356,118 +393,174 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     }
 
     // ---- Diff + meaning + intent ----
-    const detected = diffSectionText(previous.cleanedSectionText, sectionText);
+    // Nothing is written until all of it is worked out, so a shutdown meanwhile
+    // leaves the old version in place and the next check compares again.
+    let detected: DetectedChange[] = [];
+    let notCompared: string | null = null;
+    try {
+      detected = await diffSectionTextSafely(previous.cleanedSectionText, sectionText);
+    } catch (err) {
+      if (!(err instanceof VersionsTooBigToCompareError)) throw err;
+      notCompared = err.message;
+    }
+    // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
+    monitor = readMonitor(monitorId);
+    if (!monitor) return deletedOutcome();
+    intent = parseIntentJson(monitor);
+
+    if (notCompared) {
+      const current = monitor;
+      // Once may be bad luck, so the old version is kept. Twice, and keeping it
+      // would stop all alerts, so move on and say what was skipped.
+      const again = failedComparisonSince(monitorId, previous.id);
+      const message = again
+        ? `${notCompared} This happened twice in a row, so PagePulse now compares with the current version. Changes between the two versions were not compared and may have been missed.`
+        : notCompared;
+      return db.transaction(() => {
+        // Not 'ok' the first time: the next check compares with the old version again.
+        const snapshotId = saveSnapshot(again ? snapshot : { ...snapshot, fetchStatus: 'unsupported', fetchDetails: message });
+        const schedule = scheduleAfterCheck(current);
+        updateMonitor(monitorId, {
+          status: schedule.paused ? 'paused' : 'uncertain',
+          failureCount: 0,
+          lastCheckedAt: now,
+          nextCheckAt: schedule.nextCheckAt,
+          lastError: message,
+          lastFetchDurationMs: durationMs,
+          lastCheckSummary: 'uncertain',
+          ...(again ? { selectedSectionHeading: snapshot.sectionHeading, selectedSectionText: snapshot.cleanedSectionText } : {})
+        });
+        if (current.lastError !== message) createNotification(monitorId, null, `Needs review: ${current.name}`, message);
+        const item = checkConfirmedItem(current, itemAtStart, fetchResult.html, previous.id, snapshotId);
+        return emptyOutcome('uncertain', message, { snapshotId, ...item });
+      })();
+    }
+
     const provider = getComparisonProvider();
-    const savedChanges: ChangeRow[] = [];
-    let alertsCreated = 0;
-    // The same value change can appear in several places (a sentence and a
-    // table row). Alert once per unique (category, old, new) triple.
-    const notified = new Set<string>();
-
+    const meanings: MeaningResult[] = [];
     for (const change of detected) {
-      const meaning = await provider.compare({ change, intent, sectionHeading: match.section.heading });
-      // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
-      monitor = readMonitor(monitorId);
-      if (!monitor) return deletedOutcome();
-      intent = parseIntentJson(monitor);
-      const intentResult = matchIntent(change, intent, match.section.heading);
-      // With a confirmed item, price alerts come only from that item.
-      const otherPrice = Boolean(monitor.itemName) && isPagePriceChange(change);
-      const qualifies =
-        !otherPrice && meaning.meaningful && intentResult.matched && intentResult.confidence >= monitor.relevanceThreshold - 0.15;
-
-      const explanation = otherPrice
-        ? 'A price changed on the page. This monitor alerts only on the price of the item you confirmed.'
-        : `${meaning.explanation} ${intentResult.reason}`;
-      const result = db
-        .prepare(
-          `INSERT INTO changes (monitorId, oldSnapshotId, newSnapshotId, category, oldValue, newValue, oldEvidence,
-            newEvidence, sectionHeading, meaningful, intentMatched, sectionConfidence, meaningConfidence, intentConfidence, explanation, detectedAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          monitorId,
-          previous.id,
-          snapshotId,
-          change.category,
-          change.oldValue,
-          change.newValue,
-          change.oldEvidence,
-          change.newEvidence,
-          match.section.heading,
-          meaning.meaningful ? 1 : 0,
-          qualifies ? 1 : 0,
-          match.confidence,
-          meaning.confidence,
-          intentResult.confidence,
-          explanation,
-          now
-        );
-      const changeId = Number(result.lastInsertRowid);
-      savedChanges.push(db.prepare('SELECT * FROM changes WHERE id = ?').get(changeId) as ChangeRow);
-
-      if (qualifies) {
-        const key = `${change.category}|${change.oldValue}|${change.newValue}`;
-        if (!notified.has(key)) {
-          notified.add(key);
-          alertsCreated++;
-          createNotification(
-            monitorId,
-            changeId,
-            alertTitle(
-              // With a confirmed item, this must not read like a change of its price.
-              monitor.itemName ? `${monitor.name}: another change on the page, not your item’s price` : monitor.name,
-              change.category,
-              change.oldValue,
-              change.newValue
-            ),
-            `${meaning.explanation} ${intentResult.reason}`
-          );
-        }
+      const pending = provider.compare({ change, intent, sectionHeading: match.section.heading });
+      meanings.push(pending instanceof Promise ? await pending : pending);
+      // A provider that waits lets the monitor be edited or deleted meanwhile.
+      if (pending instanceof Promise) {
+        monitor = readMonitor(monitorId);
+        if (!monitor) return deletedOutcome();
+        intent = parseIntentJson(monitor);
       }
     }
 
-    const item = checkConfirmedItem(monitor, itemAtStart, fetchResult.html, previous.id, snapshotId);
-    savedChanges.push(...item.changes);
-    alertsCreated += item.alertsCreated;
-    const meaningfulMatched = alertsCreated > 0;
-    // "Needs a look" is the message then, not "quiet on purpose".
-    const quietReport = meaningfulMatched || item.problem ? null : buildQuietReport(savedChanges);
-    // No waits since the last re-read, so this is the current pause and frequency.
-    ({ paused, nextCheckAt } = scheduleAfterCheck(monitor));
-    updateMonitor(monitorId, {
-      status: paused ? 'paused' : meaningfulMatched ? 'changed' : item.problem ? 'uncertain' : 'healthy',
-      failureCount: 0,
-      lastCheckedAt: now,
-      nextCheckAt,
-      lastError: null,
-      // Track drift: the newly matched section becomes the reference.
-      selectedSectionHeading: match.section.heading,
-      selectedSectionText: sectionText,
-      lastFetchDurationMs: durationMs,
-      lastCheckSummary: meaningfulMatched
-        ? 'alert'
-        : item.problem
-          ? 'uncertain'
-          : detected.length > 0 || savedChanges.length > 0
-            ? 'irrelevant_change'
-            : 'no_change'
-    });
+    // One transaction and no waits: other requests see all of this or none of it.
+    const current = monitor;
+    return db.transaction((): CheckOutcome => {
+      const snapshotId = saveSnapshot(snapshot);
+      const monitor = current;
+      const savedChanges: ChangeRow[] = [];
+      let alertsCreated = 0;
+      // The same value change can appear in several places (a sentence and a
+      // table row). Alert once per unique (category, old, new) triple.
+      const notified = new Set<string>();
 
-    return {
-      status: meaningfulMatched ? 'changed' : item.problem ? 'uncertain' : 'healthy',
-      snapshotId,
-      changes: savedChanges,
-      alertsCreated,
-      quietReport,
-      message: meaningfulMatched
-        ? `${alertsCreated} meaningful change${alertsCreated === 1 ? '' : 's'} matched your instruction.`
-        : item.problem
-          ? `Needs a look: ${item.problem}`
-        : quietReport
-          ? quietReport.summary
-          : 'No changes detected.'
-    };
+      for (const [index, change] of detected.entries()) {
+        const meaning = meanings[index]!;
+        const intentResult = matchIntent(change, intent, match.section.heading);
+        // With a confirmed item, price alerts come only from that item.
+        const otherPrice = Boolean(monitor.itemName) && isPagePriceChange(change);
+        const qualifies =
+          !otherPrice && meaning.meaningful && intentResult.matched && intentResult.confidence >= monitor.relevanceThreshold - 0.15;
+
+        const explanation = otherPrice
+          ? 'A price changed on the page. This monitor alerts only on the price of the item you confirmed.'
+          : `${meaning.explanation} ${intentResult.reason}`;
+        const result = db
+          .prepare(
+            `INSERT INTO changes (monitorId, oldSnapshotId, newSnapshotId, category, oldValue, newValue, oldEvidence,
+              newEvidence, sectionHeading, meaningful, intentMatched, sectionConfidence, meaningConfidence, intentConfidence, explanation, detectedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            monitorId,
+            previous.id,
+            snapshotId,
+            change.category,
+            change.oldValue,
+            change.newValue,
+            change.oldEvidence,
+            change.newEvidence,
+            match.section.heading,
+            meaning.meaningful ? 1 : 0,
+            qualifies ? 1 : 0,
+            match.confidence,
+            meaning.confidence,
+            intentResult.confidence,
+            explanation,
+            now
+          );
+        const changeId = Number(result.lastInsertRowid);
+        savedChanges.push(db.prepare('SELECT * FROM changes WHERE id = ?').get(changeId) as ChangeRow);
+
+        if (qualifies) {
+          const key = `${change.category}|${change.oldValue}|${change.newValue}`;
+          if (!notified.has(key)) {
+            notified.add(key);
+            alertsCreated++;
+            createNotification(
+              monitorId,
+              changeId,
+              alertTitle(
+                // With a confirmed item, this must not read like a change of its price.
+                monitor.itemName ? `${monitor.name}: another change on the page, not your item’s price` : monitor.name,
+                change.category,
+                change.oldValue,
+                change.newValue
+              ),
+              `${meaning.explanation} ${intentResult.reason}`
+            );
+          }
+        }
+      }
+
+      const item = checkConfirmedItem(monitor, itemAtStart, fetchResult.html, previous.id, snapshotId);
+      savedChanges.push(...item.changes);
+      alertsCreated += item.alertsCreated;
+      const meaningfulMatched = alertsCreated > 0;
+      // "Needs a look" is the message then, not "quiet on purpose".
+      const quietReport = meaningfulMatched || item.problem ? null : buildQuietReport(savedChanges);
+      // No waits since the last re-read, so this is the current pause and frequency.
+      ({ paused, nextCheckAt } = scheduleAfterCheck(monitor));
+      updateMonitor(monitorId, {
+        status: paused ? 'paused' : meaningfulMatched ? 'changed' : item.problem ? 'uncertain' : 'healthy',
+        failureCount: 0,
+        lastCheckedAt: now,
+        nextCheckAt,
+        lastError: null,
+        // Track drift: the newly matched section becomes the reference.
+        selectedSectionHeading: match.section.heading,
+        selectedSectionText: sectionText,
+        lastFetchDurationMs: durationMs,
+        lastCheckSummary: meaningfulMatched
+          ? 'alert'
+          : item.problem
+            ? 'uncertain'
+            : detected.length > 0 || savedChanges.length > 0
+              ? 'irrelevant_change'
+              : 'no_change'
+      });
+
+      return {
+        status: meaningfulMatched ? 'changed' : item.problem ? 'uncertain' : 'healthy',
+        snapshotId,
+        changes: savedChanges,
+        alertsCreated,
+        quietReport,
+        message: meaningfulMatched
+          ? `${alertsCreated} meaningful change${alertsCreated === 1 ? '' : 's'} matched your instruction.`
+          : item.problem
+            ? `Needs a look: ${item.problem}`
+          : quietReport
+            ? quietReport.summary
+            : 'No changes detected.'
+      };
+    })();
   } finally {
     runningMonitors.delete(monitorId);
   }

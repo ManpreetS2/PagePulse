@@ -9,7 +9,7 @@
  */
 import type { Fact, ParsedIntent, Section, SectionMatchResult } from '../types.js';
 import { extractFacts } from './extract.js';
-import { containment, shingleSimilarity, stemmedSet, sentenceSimilarity } from './textUtils.js';
+import { containment, fingerprint, jaccard, sentenceVector, stemmedSet, vectorSimilarity } from './textUtils.js';
 
 const FIELD_FACT_TYPES: Record<string, string[]> = {
   deadline: ['date'],
@@ -32,14 +32,38 @@ export interface RankedSection {
   reason: string;
 }
 
+/**
+ * Every section under a heading carries it in its trail, so a long heading would
+ * be read again for each of them. Work each distinct trail out once, without
+ * joining it into a new string first.
+ */
+function perTrail<T>(work: (trail: string) => T): (section: Section) => T {
+  interface Node {
+    value?: T;
+    under: Map<string, Node>;
+  }
+  const root: Node = { under: new Map() };
+  return (section) => {
+    let node = root;
+    for (const heading of section.trail) {
+      let next = node.under.get(heading);
+      if (!next) node.under.set(heading, (next = { under: new Map() }));
+      node = next;
+    }
+    return (node.value ??= work(section.trail.join(' ')));
+  };
+}
+
 /** Rank sections by relevance to the user's intent (monitor creation, step 3). */
 export function rankSectionsForIntent(sections: Section[], intent: ParsedIntent): RankedSection[] {
   const intentSet = new Set(intent.keywords.map((k) => k)) as Set<string>;
   const intentStems = stemmedSet(intent.raw);
   const wantedTypes = FIELD_FACT_TYPES[intent.field] ?? [];
 
+  const trailStems = perTrail(stemmedSet);
+
   const scored = sections.map((section, index) => {
-    const headingStems = stemmedSet(`${section.trail.join(' ')} ${section.heading}`);
+    const headingStems = new Set([...stemmedSet(section.heading), ...[...intentStems].filter((s) => trailStems(section).has(s))]);
     const bodyStems = stemmedSet(section.text);
     const reasons: string[] = [];
     let score = 0;
@@ -112,21 +136,27 @@ export function matchSectionToBaseline(sections: Section[], baseline: BaselineRe
   const intentStems = stemmedSet(baseline.intent.raw);
   const baselineValues = new Set(baseline.facts.map((f) => `${f.type}:${f.value}`));
 
+  // The saved section can be most of a long page: prepare it once, not per section.
+  const headingVector = sentenceVector(baseline.heading);
+  const headingPrint = fingerprint(baseline.heading);
+  const textPrint = fingerprint(baseline.text);
+  const trailSimilarity = perTrail((trail) => vectorSimilarity(sentenceVector(trail), headingVector));
+
   const scored = sections.map((section, index) => {
     let score = 0;
     const reasons: string[] = [];
 
     // 1. Heading similarity (word overlap + fingerprint for renames).
     const headingSim = Math.max(
-      sentenceSimilarity(section.heading, baseline.heading),
-      shingleSimilarity(section.heading, baseline.heading)
+      vectorSimilarity(sentenceVector(section.heading), headingVector),
+      jaccard(fingerprint(section.heading), headingPrint)
     );
     score += headingSim * 0.3;
     if (headingSim > 0.6) reasons.push('the heading is nearly identical');
     else if (headingSim > 0.3) reasons.push('the heading is similar');
 
     // 2. Body text fingerprint (survives moves and moderate edits).
-    const textSim = shingleSimilarity(section.text, baseline.text);
+    const textSim = jaccard(fingerprint(section.text), textPrint);
     score += textSim * 0.35;
     if (textSim > 0.5) reasons.push('the content closely matches the saved baseline');
 
@@ -138,13 +168,16 @@ export function matchSectionToBaseline(sections: Section[], baseline: BaselineRe
     //    GPA/date/price is very likely the same section).
     if (baselineValues.size > 0) {
       const nowValues = new Set(extractFacts(section.text).map((f) => `${f.type}:${f.value}`));
-      const common = containment(baselineValues, nowValues);
+      // Walk this section's values: the saved ones can run to thousands.
+      let shared = 0;
+      for (const value of nowValues) if (baselineValues.has(value)) shared++;
+      const common = shared / baselineValues.size;
       score += common * 0.15;
       if (common > 0.5) reasons.push('most of the saved values still appear here');
     }
 
     // 5. Heading-trail context (ancestor headings similar).
-    const trailSim = sentenceSimilarity(section.trail.join(' '), baseline.heading);
+    const trailSim = trailSimilarity(section);
     score += Math.min(trailSim, 0.5) * 0.1;
 
     return { index, section, score, reasons };

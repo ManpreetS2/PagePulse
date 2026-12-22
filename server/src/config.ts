@@ -6,6 +6,12 @@ const env = process.env;
 // `src/` and the built `dist/` sit at the same depth, so this is <repo>/data for both.
 const defaultDataDir = fileURLToPath(new URL('../../data', import.meta.url));
 
+/** A positive number from the environment; anything else means the default. */
+function positive(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 export const config = {
   port: Number(env.PORT ?? 3000),
   dataDir: path.resolve(env.DATA_DIR ?? defaultDataDir),
@@ -17,6 +23,12 @@ export const config = {
     maxRedirects: 5,
     maxBytes: 3 * 1024 * 1024,
     userAgent: 'PagePulseBot/1.0 (+https://github.com/ManpreetS2/pagepulse; change monitoring)'
+  },
+  /** Limits on reading one page or comparing two versions. */
+  clean: {
+    // setTimeout runs at once if given more than this.
+    timeoutMs: Math.min(positive(env.PAGEPULSE_CLEAN_TIMEOUT_MS, 120_000), 2_147_483_647),
+    maxMemoryMb: positive(env.PAGEPULSE_CLEAN_MEMORY_MB, 2048)
   },
   scheduler: {
     enabled: env.NODE_ENV !== 'test' && env.PAGEPULSE_DISABLE_SCHEDULER !== '1',

@@ -9,10 +9,115 @@
  */
 import type { ChangeCategory, DetectedChange, Fact } from '../types.js';
 import { extractFactsFromSentence } from './extract.js';
-import { normalize, sentenceSimilarity, splitSentences } from './textUtils.js';
+import { normalize, sentenceSimilarity, sentenceVector, splitSentences, vectorSimilarity } from './textUtils.js';
 
 const REQUIREMENT_CONTEXT_RE = /\b(minimum|at least|required|must|no more than|maximum|need(?:ed)?|cutoff|threshold)\b/i;
 const LOCATION_CONTEXT_RE = /\b(located|location|venue|held (at|in)|takes? place|moved to|address|room|hall|building|campus|center|centre|auditorium)\b/i;
+
+/** Positions of each key, in order. */
+function positions(keys: Array<string | null>): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  keys.forEach((key, i) => {
+    if (key === null) return;
+    const list = out.get(key);
+    if (list) list.push(i);
+    else out.set(key, [i]);
+  });
+  return out;
+}
+
+interface Best {
+  /** Index of the old line, and of the new line most like it. */
+  i: number;
+  j: number;
+  sim: number;
+}
+
+/** A heap with the most similar pair first; equals go in old-line order. */
+function before(a: Best, b: Best): boolean {
+  return a.sim > b.sim || (a.sim === b.sim && a.i < b.i);
+}
+
+function push(heap: Best[], item: Best): void {
+  let at = heap.push(item) - 1;
+  while (at > 0) {
+    const up = (at - 1) >> 1;
+    if (!before(item, heap[up]!)) break;
+    heap[at] = heap[up]!;
+    at = up;
+  }
+  heap[at] = item;
+}
+
+function pop(heap: Best[]): Best {
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length) {
+    let at = 0;
+    for (;;) {
+      let next = 2 * at + 1;
+      if (next >= heap.length) break;
+      if (next + 1 < heap.length && before(heap[next + 1]!, heap[next]!)) next++;
+      if (!before(heap[next]!, last)) break;
+      heap[at] = heap[next]!;
+      at = next;
+    }
+    heap[at] = last;
+  }
+  return top;
+}
+
+/**
+ * Take the most similar unused pair, then the next, ties in line order. Only the
+ * best match of each old line is held, not every candidate: on a long page there
+ * are millions of those.
+ */
+function takeMostSimilarFirst(
+  oldLines: string[],
+  newLines: string[],
+  usedOld: Set<number>,
+  usedNew: Set<number>,
+  pairs: Array<{ oldLine: string; newLine: string; similarity: number }>
+): void {
+  const prepare = (lines: string[], used: Set<number>) =>
+    lines.flatMap((line, index) =>
+      used.has(index) ? [] : [{ index, vector: sentenceVector(line), location: LOCATION_CONTEXT_RE.test(line) }]
+    );
+  const olds = new Map(prepare(oldLines, usedOld).map((line) => [line.index, line]));
+  const news = prepare(newLines, usedNew);
+
+  const bestFor = (i: number): Best | null => {
+    const a = olds.get(i)!;
+    let best: Best | null = null;
+    for (const b of news) {
+      if (usedNew.has(b.index)) continue;
+      const sim = vectorSimilarity(a.vector, b.vector);
+      // Sentences describing the same location/venue often share few tokens
+      // after the venue changes; pair them on shared context instead.
+      if (!(sim >= 0.3 || (sim >= 0.15 && a.location && b.location))) continue;
+      if (!best || sim > best.sim) best = { i, j: b.index, sim };
+    }
+    return best;
+  };
+
+  const heap: Best[] = [];
+  for (const i of olds.keys()) {
+    const best = bestFor(i);
+    if (best) push(heap, best);
+  }
+  while (heap.length) {
+    const top = pop(heap);
+    if (usedNew.has(top.j)) {
+      // Its match has gone to another line; its next best can only be lower.
+      const best = bestFor(top.i);
+      if (best) push(heap, best);
+      continue;
+    }
+    usedOld.add(top.i);
+    usedNew.add(top.j);
+    pairs.push({ oldLine: oldLines[top.i]!, newLine: newLines[top.j]!, similarity: top.sim });
+  }
+}
 
 /** Pair up old/new lines: exact matches, then best-similarity pairs, then leftovers. */
 function pairLines(oldLines: string[], newLines: string[]): {
@@ -21,14 +126,14 @@ function pairLines(oldLines: string[], newLines: string[]): {
   added: string[];
 } {
   const oldNorm = oldLines.map(normalize);
-  const newNorm = newLines.map(normalize);
   const usedNew = new Set<number>();
   const usedOld = new Set<number>();
 
   // Exact (normalized) matches are unchanged content — drop them.
+  const exact = positions(newLines.map(normalize));
   for (let i = 0; i < oldLines.length; i++) {
-    const j = newNorm.findIndex((n, idx) => !usedNew.has(idx) && n === oldNorm[i]);
-    if (j !== -1) {
+    const j = exact.get(oldNorm[i]!)?.shift();
+    if (j !== undefined) {
       usedOld.add(i);
       usedNew.add(j);
     }
@@ -44,40 +149,19 @@ function pairLines(oldLines: string[], newLines: string[]): {
     const fact = extractFactsFromSentence(line).find((f) => f.type === 'availability');
     return fact?.context ?? null;
   };
+  const sameVariant = positions(newLines.map((l, j) => (usedNew.has(j) ? null : availContext(l))));
   for (let i = 0; i < oldLines.length; i++) {
     if (usedOld.has(i)) continue;
     const ctx = availContext(oldLines[i]!);
     if (!ctx) continue;
-    for (let j = 0; j < newLines.length; j++) {
-      if (usedNew.has(j)) continue;
-      if (availContext(newLines[j]!) === ctx) {
-        usedOld.add(i);
-        usedNew.add(j);
-        pairs.push({ oldLine: oldLines[i]!, newLine: newLines[j]!, similarity: sentenceSimilarity(oldLines[i]!, newLines[j]!) });
-        break;
-      }
-    }
+    const j = sameVariant.get(ctx)?.shift();
+    if (j === undefined) continue;
+    usedOld.add(i);
+    usedNew.add(j);
+    pairs.push({ oldLine: oldLines[i]!, newLine: newLines[j]!, similarity: sentenceSimilarity(oldLines[i]!, newLines[j]!) });
   }
 
-  const candidates: Array<{ i: number; j: number; sim: number }> = [];
-  for (let i = 0; i < oldLines.length; i++) {
-    if (usedOld.has(i)) continue;
-    for (let j = 0; j < newLines.length; j++) {
-      if (usedNew.has(j)) continue;
-      const sim = sentenceSimilarity(oldLines[i]!, newLines[j]!);
-      // Sentences describing the same location/venue often share few tokens
-      // after the venue changes; pair them on shared context instead.
-      const bothLocation = LOCATION_CONTEXT_RE.test(oldLines[i]!) && LOCATION_CONTEXT_RE.test(newLines[j]!);
-      if (sim >= 0.3 || (bothLocation && sim >= 0.15)) candidates.push({ i, j, sim });
-    }
-  }
-  candidates.sort((a, b) => b.sim - a.sim);
-  for (const c of candidates) {
-    if (usedOld.has(c.i) || usedNew.has(c.j)) continue;
-    usedOld.add(c.i);
-    usedNew.add(c.j);
-    pairs.push({ oldLine: oldLines[c.i]!, newLine: newLines[c.j]!, similarity: c.sim });
-  }
+  takeMostSimilarFirst(oldLines, newLines, usedOld, usedNew, pairs);
 
   const removed = oldLines.filter((_, i) => !usedOld.has(i));
   const added = newLines.filter((_, j) => !usedNew.has(j));
@@ -140,8 +224,10 @@ function diffPair(oldLine: string, newLine: string): DetectedChange[] {
     const newValues = newList.map((f) => f.value).join(',');
     if (oldValues === newValues) continue;
     // Compare the first differing value pair for evidence.
-    const oldFact = oldList.find((f) => !newList.some((n) => n.value === f.value)) ?? oldList[0]!;
-    const newFact = newList.find((f) => !oldList.some((o) => o.value === f.value)) ?? newList[0]!;
+    const oldSet = new Set(oldList.map((f) => f.value));
+    const newSet = new Set(newList.map((f) => f.value));
+    const oldFact = oldList.find((f) => !newSet.has(f.value)) ?? oldList[0]!;
+    const newFact = newList.find((f) => !oldSet.has(f.value)) ?? newList[0]!;
     changes.push({
       category: categorizeFactChange(oldFact, newFact, `${oldLine} ${newLine}`),
       oldValue: oldFact.type === 'availability' && oldFact.context ? `${oldFact.context}: ${oldFact.raw}` : oldFact.raw,
@@ -186,8 +272,10 @@ function diffPair(oldLine: string, newLine: string): DetectedChange[] {
     const oldPlain = oldNums.map(plain);
     const newPlain = newNums.map(plain);
     if (oldPlain.join('|') !== newPlain.join('|')) {
-      const oldOnly = oldNums.filter((n) => !newPlain.includes(plain(n)));
-      const newOnly = newNums.filter((n) => !oldPlain.includes(plain(n)));
+      const oldSeen = new Set(oldPlain);
+      const newSeen = new Set(newPlain);
+      const oldOnly = oldNums.filter((n) => !newSeen.has(plain(n)));
+      const newOnly = newNums.filter((n) => !oldSeen.has(plain(n)));
       const oldRaw = oldOnly[0] ?? oldNums.join(', ');
       const newRaw = newOnly[0] ?? newNums.join(', ');
       const oldVal = Number((oldOnly[0] ?? '').replace(/,/g, ''));
@@ -245,7 +333,7 @@ export function diffSectionText(oldText: string, newText: string): DetectedChang
 
   const changes: DetectedChange[] = [];
   for (const pair of pairs) {
-    changes.push(...diffPair(pair.oldLine, pair.newLine));
+    for (const change of diffPair(pair.oldLine, pair.newLine)) changes.push(change);
   }
   for (const line of removed) {
     changes.push({

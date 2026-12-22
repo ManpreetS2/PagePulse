@@ -60,6 +60,11 @@ export default function CreateMonitor() {
       setItem({ nameId: '', priceId: '' });
       if (result.fetch.status !== 'ok') {
         const detail = result.fetch.details || 'Unknown fetch problem.';
+        if (result.fetch.tooComplex) {
+          setError(`${detail} Next: monitor a smaller or simpler page.`);
+          setStep(1);
+          return;
+        }
         const guidance =
           result.fetch.status === 'blocked'
             ? ' What happened: the URL is private, unsupported, or blocked. Why it matters: PagePulse only fetches public http(s) HTML. Next: use a public page or an Evaluation Lab URL.'

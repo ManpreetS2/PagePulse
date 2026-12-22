@@ -8,6 +8,13 @@ All notable changes to PagePulse are documented in this file.
 
 - **Confirm item and price** (#35) — pick the item name and price when creating a monitor, or later on its page. Price alerts then compare only those; anything uncertain shows "Needs a look" and sends no price alert. Adds five nullable columns to `monitors`.
 
+### Fixed
+
+- **Pages that stalled the server** (#39) — reading a page and comparing two versions now run in a separate worker thread, limited to 120 seconds and 2048 MB of memory each (`PAGEPULSE_CLEAN_TIMEOUT_MS`, `PAGEPULSE_CLEAN_MEMORY_MB`), so the server keeps answering during them. Very long lines, long saved sections and long headings are also handled much faster. Finding the watched section, reading values from it and saving changes still run on the main thread, and can pause the server for a few seconds on very large pages.
+  - A page that passes a limit while being read is refused with a message. **Some large pages that could be read before are now refused**: for example, a 3 MB page of many small nested `div` blocks needs about 1.9 GB. Raise the limits to monitor such a page.
+  - If two versions cannot be compared within the limits (roughly 20,000 changed lines or more), the monitor is marked uncertain and you are told that changes may have been missed. The first time, the last compared version is kept. The second time in a row, the new version replaces it, the changes in between are not compared, and later checks alert as usual. A confirmed item is still checked.
+  - The changes found by a check are now saved all at once.
+
 ## 1.1.1
 
 ### Security

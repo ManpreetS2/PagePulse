@@ -5,7 +5,7 @@
 import { getDb } from '../db.js';
 import type { CheckFrequency, CleanedPage, MonitorRow, ParsedIntent, TargetType } from '../types.js';
 import { fetchPage, type FetchResult } from './fetcher.js';
-import { cleanPage } from './cleaner.js';
+import { cleanPageSafely, PageTooComplexToReadError } from './cleanRunner.js';
 import { parseIntent } from './intent.js';
 import { rankSectionsForIntent, type RankedSection } from './sectionMatch.js';
 import { extractFacts, summarizeFacts } from './extract.js';
@@ -21,7 +21,10 @@ export class MonitorCreationError extends Error {
 }
 
 export interface PreviewResult {
-  fetch: Pick<FetchResult, 'status' | 'httpStatus' | 'finalUrl' | 'details'>;
+  fetch: Pick<FetchResult, 'status' | 'httpStatus' | 'finalUrl' | 'details'> & {
+    /** Fetched, but refused because reading it passed a limit. */
+    tooComplex?: boolean;
+  };
   retrievalTime: string;
   page: CleanedPage;
   intent: ParsedIntent;
@@ -56,7 +59,20 @@ export async function previewUrl(url: string, userIntent: string): Promise<Previ
       items: NO_ITEMS
     };
   }
-  const page = cleanPage(fetchResult.html, fetchResult.finalUrl);
+  let page: CleanedPage;
+  try {
+    page = await cleanPageSafely(fetchResult.html, fetchResult.finalUrl);
+  } catch (err) {
+    if (!(err instanceof PageTooComplexToReadError)) throw err;
+    return {
+      fetch: { status: 'unsupported', httpStatus: fetchResult.httpStatus, finalUrl: fetchResult.finalUrl, details: err.message, tooComplex: true },
+      retrievalTime,
+      page: { title: '', finalUrl: fetchResult.finalUrl, sections: [], fullText: '' },
+      intent: parseIntent(userIntent),
+      ranked: [],
+      items: NO_ITEMS
+    };
+  }
   const intent = parseIntent(userIntent);
   const ranked = rankSectionsForIntent(page.sections, intent);
   return {
@@ -98,16 +114,6 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
       fetchResult.status
     );
   }
-  const page = cleanPage(fetchResult.html, fetchResult.finalUrl);
-  if (page.sections.length === 0) {
-    throw new MonitorCreationError(
-      'This page cannot be monitored: no readable text sections were found. PagePulse supports server-rendered pages with readable text (not script-only apps or file downloads).',
-      'unsupported'
-    );
-  }
-
-  const intent = applyOverrides(parseIntent(input.userIntent), input.intentOverrides);
-
   let item: ItemColumns | null = null;
   if (input.item) {
     try {
@@ -117,6 +123,22 @@ export async function createMonitor(input: CreateMonitorInput): Promise<MonitorR
       throw err;
     }
   }
+
+  let page: CleanedPage;
+  try {
+    page = await cleanPageSafely(fetchResult.html, fetchResult.finalUrl);
+  } catch (err) {
+    if (err instanceof PageTooComplexToReadError) throw new MonitorCreationError(err.message, 'unsupported');
+    throw err;
+  }
+  if (page.sections.length === 0) {
+    throw new MonitorCreationError(
+      'This page cannot be monitored: no readable text sections were found. PagePulse supports server-rendered pages with readable text (not script-only apps or file downloads).',
+      'unsupported'
+    );
+  }
+
+  const intent = applyOverrides(parseIntent(input.userIntent), input.intentOverrides);
 
   // Section selection: explicit heading → explicit index → best-ranked.
   let sectionIdx = -1;

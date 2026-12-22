@@ -27,7 +27,7 @@ export function normalize(text: string): string {
 export function tokenize(text: string): string[] {
   return normalize(text)
     .split(/[\s/]+/)
-    .map((t) => t.replace(/^[.:-]+|[.:-]+$/g, ''))
+    .map((t) => t.replace(/^[.:-]+|(?<![.:-])[.:-]+$/g, ''))
     .filter((t) => t.length > 0);
 }
 
@@ -81,28 +81,41 @@ export function splitSentences(text: string): string[] {
   return out;
 }
 
+/** A sentence's content-word counts, built once when it is compared many times. */
+export interface SentenceVector {
+  counts: Map<string, number>;
+  norm: number;
+}
+
+export function sentenceVector(text: string): SentenceVector {
+  const counts = new Map<string, number>();
+  for (const t of contentTokens(text).map(stem)) counts.set(t, (counts.get(t) ?? 0) + 1);
+  let squares = 0;
+  for (const c of counts.values()) squares += c * c;
+  return { counts, norm: Math.sqrt(squares) };
+}
+
+export function vectorSimilarity(a: SentenceVector, b: SentenceVector): number {
+  if (a.counts.size === 0 && b.counts.size === 0) return 1;
+  if (a.counts.size === 0 || b.counts.size === 0) return 0;
+  let dot = 0;
+  for (const [t, c] of a.counts) dot += c * (b.counts.get(t) ?? 0);
+  return dot / (a.norm * b.norm);
+}
+
 /** Token-level cosine similarity over stemmed content words. */
 export function sentenceSimilarity(a: string, b: string): number {
-  const ta = contentTokens(a).map(stem);
-  const tb = contentTokens(b).map(stem);
-  if (ta.length === 0 && tb.length === 0) return 1;
-  if (ta.length === 0 || tb.length === 0) return 0;
-  const fa = new Map<string, number>();
-  const fb = new Map<string, number>();
-  for (const t of ta) fa.set(t, (fa.get(t) ?? 0) + 1);
-  for (const t of tb) fb.set(t, (fb.get(t) ?? 0) + 1);
-  let dot = 0;
-  for (const [t, c] of fa) dot += c * (fb.get(t) ?? 0);
-  const na = Math.sqrt([...fa.values()].reduce((s, c) => s + c * c, 0));
-  const nb = Math.sqrt([...fb.values()].reduce((s, c) => s + c * c, 0));
-  return dot / (na * nb);
+  return vectorSimilarity(sentenceVector(a), sentenceVector(b));
 }
 
 /** Character 4-gram fingerprint similarity — robust to rewording of headings. */
-export function shingleSimilarity(a: string, b: string, n = 4): number {
-  const sa = shingles(normalize(a), n);
-  const sb = shingles(normalize(b), n);
-  return jaccard(sa, sb);
+export function shingleSimilarity(a: string, b: string): number {
+  return jaccard(fingerprint(a), fingerprint(b));
+}
+
+/** The character 4-grams of a text, built once when it is compared many times. */
+export function fingerprint(text: string): Set<string> {
+  return shingles(normalize(text), 4);
 }
 
 function shingles(text: string, n: number): Set<string> {

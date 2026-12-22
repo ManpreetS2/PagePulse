@@ -6,7 +6,7 @@ import { createMonitor, MonitorCreationError, previewUrl, applyOverrides, itemCa
 import { confirmItem, ItemSelectionError } from '../lib/item.js';
 import { fetchPage } from '../lib/fetcher.js';
 import { runCheck, computeNextCheck, isMonitorCheckRunning } from '../lib/checkRunner.js';
-import { diffSectionText } from '../lib/diffEngine.js';
+import { diffSectionTextSafely, VersionsTooBigToCompareError } from '../lib/cleanRunner.js';
 import { getComparisonProvider } from '../lib/meaning.js';
 import { matchIntent, parseIntent } from '../lib/intent.js';
 import { summarizeEvidenceFacts } from '../lib/evidenceSummary.js';
@@ -252,7 +252,10 @@ router.get(
     if (!oldSnap || !newSnap) throw new HttpError(404, 'One of the requested versions was not found for this monitor.');
 
     const intent = safeJson(monitor.intentJson, parseIntent(monitor.userIntent));
-    const detected = diffSectionText(oldSnap.cleanedSectionText, newSnap.cleanedSectionText);
+    const detected = await diffSectionTextSafely(oldSnap.cleanedSectionText, newSnap.cleanedSectionText).catch((err) => {
+      if (err instanceof VersionsTooBigToCompareError) throw new HttpError(422, err.message);
+      throw err;
+    });
     const provider = getComparisonProvider();
     const annotated = [];
     for (const change of detected) {
