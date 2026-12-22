@@ -275,7 +275,7 @@ Use a persistent Node host (for example Render, Railway, Fly.io, or a VPS):
 
 ## Known Limitations
 
-- Very large or unusual pages are refused when reading them passes the time or memory limit (see [Environment Variables](#environment-variables)). Pages with tens of thousands of changed lines cannot be compared; the monitor says so, and if it happens twice in a row it moves on to the new version without comparing.
+- Very large or unusual pages are refused when reading them passes the time or memory limit (see [Environment Variables](#environment-variables)). Pages with tens of thousands of changed lines cannot be compared; the monitor says so, adds how many lines are only in the new or only in the old version with up to two short examples of each, and if it happens twice in a row it moves on to the new version without comparing.
 - Reading and comparing share one queue, so a slow page delays other checks and previews.
 - On very large pages, finding the watched section and saving changes can still pause the server for a few seconds.
 - Best for public, mostly server-rendered HTML pages

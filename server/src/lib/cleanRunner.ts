@@ -45,7 +45,7 @@ class LimitPassed extends Error {
   }
 }
 
-export type Job = { kind: 'clean'; html: string; finalUrl: string } | { kind: 'compare'; oldText: string; newText: string };
+export type Job = { kind: 'clean'; html: string; finalUrl: string } | { kind: 'compare' | 'summarize'; oldText: string; newText: string };
 
 export type Reply = { ok: true; value: unknown } | { ok: false; name: string; message: string };
 
@@ -214,5 +214,15 @@ export async function diffSectionTextSafely(oldText: string, newText: string): P
     return (await enqueue({ kind: 'compare', oldText, newText })) as DetectedChange[];
   } catch (err) {
     throw err instanceof LimitPassed ? new VersionsTooBigToCompareError(err.problem) : err;
+  }
+}
+
+/** summarizeLineChanges, likewise. Null if it could not be done: it is only an addition to a notice. */
+export async function summarizeLineChangesSafely(oldText: string, newText: string): Promise<string | null> {
+  try {
+    return (await enqueue({ kind: 'summarize', oldText, newText })) as string;
+  } catch (err) {
+    console.error('[compare] line count failed:', err instanceof Error ? err.message : err);
+    return null;
   }
 }

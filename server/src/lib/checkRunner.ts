@@ -14,7 +14,7 @@ import { getDb } from '../db.js';
 import { config } from '../config.js';
 import type { ChangeRow, CheckFrequency, CleanedPage, DetectedChange, Fact, MeaningResult, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
 import { fetchPage } from './fetcher.js';
-import { cleanPageSafely, diffSectionTextSafely, PageTooComplexToReadError, VersionsTooBigToCompareError } from './cleanRunner.js';
+import { cleanPageSafely, diffSectionTextSafely, summarizeLineChangesSafely, PageTooComplexToReadError, VersionsTooBigToCompareError } from './cleanRunner.js';
 import { extractFacts, summarizeFacts } from './extract.js';
 import { matchSectionToBaseline, SECTION_MATCH_MIN_CONFIDENCE } from './sectionMatch.js';
 import { getComparisonProvider } from './meaning.js';
@@ -125,6 +125,9 @@ function failedComparisonSince(monitorId: number, snapshotId: number): boolean {
       .get(monitorId, snapshotId)
   );
 }
+
+/** Starts the part of a notice that differs from one check to the next. */
+const LINE_COUNT = ' A simple line count was still possible: ';
 
 function saveSnapshot(s: Omit<SnapshotRow, 'id' | 'retrievalTime'>): number {
   const result = getDb()
@@ -397,11 +400,13 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     // leaves the old version in place and the next check compares again.
     let detected: DetectedChange[] = [];
     let notCompared: string | null = null;
+    let lineSummary: string | null = null;
     try {
       detected = await diffSectionTextSafely(previous.cleanedSectionText, sectionText);
     } catch (err) {
       if (!(err instanceof VersionsTooBigToCompareError)) throw err;
       notCompared = err.message;
+      lineSummary = await summarizeLineChangesSafely(previous.cleanedSectionText, sectionText);
     }
     // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
     monitor = readMonitor(monitorId);
@@ -413,9 +418,10 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
       // Once may be bad luck, so the old version is kept. Twice, and keeping it
       // would stop all alerts, so move on and say what was skipped.
       const again = failedComparisonSince(monitorId, previous.id);
-      const message = again
+      const notice = again
         ? `${notCompared} This happened twice in a row, so PagePulse now compares with the current version. Changes between the two versions were not compared and may have been missed.`
         : notCompared;
+      const message = lineSummary ? `${notice}${LINE_COUNT}${lineSummary}` : notice;
       return db.transaction(() => {
         // Not 'ok' the first time: the next check compares with the old version again.
         const snapshotId = saveSnapshot(again ? snapshot : { ...snapshot, fetchStatus: 'unsupported', fetchDetails: message });
@@ -430,7 +436,8 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
           lastCheckSummary: 'uncertain',
           ...(again ? { selectedSectionHeading: snapshot.sectionHeading, selectedSectionText: snapshot.cleanedSectionText } : {})
         });
-        if (current.lastError !== message) createNotification(monitorId, null, `Needs review: ${current.name}`, message);
+        // The counts alone changing is not news.
+        if (current.lastError?.split(LINE_COUNT)[0] !== notice) createNotification(monitorId, null, `Needs review: ${current.name}`, message);
         const item = checkConfirmedItem(current, itemAtStart, fetchResult.html, previous.id, snapshotId);
         return emptyOutcome('uncertain', message, { snapshotId, ...item });
       })();
