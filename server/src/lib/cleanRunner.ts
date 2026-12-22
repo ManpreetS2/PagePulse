@@ -32,7 +32,11 @@ export class PageTooComplexToReadError extends Error {
 }
 
 export class VersionsTooBigToCompareError extends Error {
-  constructor(problem: Problem) {
+  /** How many lines differ, with examples; see summarizeLineChanges. */
+  constructor(
+    problem: Problem,
+    readonly lineSummary: string | null = null
+  ) {
     const why = problem === 'time' ? 'took too long' : 'needed too much memory';
     super(`PagePulse could not compare this page with the last version: comparing it ${why}. Changes may have been missed, so check the page yourself.`);
     this.name = 'VersionsTooBigToCompareError';
@@ -40,12 +44,15 @@ export class VersionsTooBigToCompareError extends Error {
 }
 
 class LimitPassed extends Error {
-  constructor(readonly problem: Problem) {
+  constructor(
+    readonly problem: Problem,
+    readonly lineSummary: string | null = null
+  ) {
     super(problem);
   }
 }
 
-export type Job = { kind: 'clean'; html: string; finalUrl: string } | { kind: 'compare' | 'summarize'; oldText: string; newText: string };
+export type Job = { kind: 'clean'; html: string; finalUrl: string } | { kind: 'compare'; oldText: string; newText: string };
 
 export type Reply = { ok: true; value: unknown } | { ok: false; name: string; message: string };
 
@@ -135,6 +142,7 @@ async function attempt(reader: Reader, job: Job): Promise<unknown> {
   }
   return new Promise((resolve, reject) => {
     let done = false;
+    let lineSummary: string | null = null;
     const finish = (broken: boolean, settle: () => void) => {
       if (done) return;
       done = true;
@@ -153,14 +161,19 @@ async function attempt(reader: Reader, job: Job): Promise<unknown> {
         });
       }
     };
-    const breach = (problem: Problem) => finish(true, () => reject(new LimitPassed(problem)));
-    const onMessage = (reply: Reply) =>
+    const breach = (problem: Problem) => finish(true, () => reject(new LimitPassed(problem, lineSummary)));
+    const onMessage = (reply: Reply | { lineSummary: string }) => {
+      if ('lineSummary' in reply) {
+        lineSummary = reply.lineSummary;
+        return;
+      }
       finish(false, () => {
         if (reply.ok) resolve(reply.value);
         // A stack overflow from very deep nesting, or a list past what can be held.
-        else if (reply.name === 'RangeError') reject(new LimitPassed('depth'));
+        else if (reply.name === 'RangeError') reject(new LimitPassed('depth', lineSummary));
         else reject(new Error(reply.message));
       });
+    };
     const onError = (err: Error & { code?: string }) => {
       if (err.code === 'ERR_WORKER_OUT_OF_MEMORY') breach('memory');
       else finish(true, () => reject(err));
@@ -213,16 +226,6 @@ export async function diffSectionTextSafely(oldText: string, newText: string): P
   try {
     return (await enqueue({ kind: 'compare', oldText, newText })) as DetectedChange[];
   } catch (err) {
-    throw err instanceof LimitPassed ? new VersionsTooBigToCompareError(err.problem) : err;
-  }
-}
-
-/** summarizeLineChanges, likewise. Null if it could not be done: it is only an addition to a notice. */
-export async function summarizeLineChangesSafely(oldText: string, newText: string): Promise<string | null> {
-  try {
-    return (await enqueue({ kind: 'summarize', oldText, newText })) as string;
-  } catch (err) {
-    console.error('[compare] line count failed:', err instanceof Error ? err.message : err);
-    return null;
+    throw err instanceof LimitPassed ? new VersionsTooBigToCompareError(err.problem, err.lineSummary) : err;
   }
 }

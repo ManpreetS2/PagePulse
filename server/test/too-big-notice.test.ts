@@ -11,10 +11,11 @@ vi.mock('../src/lib/fetcher.js', () => ({
 // The comparison itself always passes its limit here, so no huge page is needed.
 vi.mock('../src/lib/cleanRunner.js', async (original) => {
   const real = await original<typeof import('../src/lib/cleanRunner.js')>();
+  const { summarizeLineChanges } = await import('../src/lib/lineSummary.js');
   return {
     ...real,
-    diffSectionTextSafely: async () => {
-      throw new real.VersionsTooBigToCompareError('time');
+    diffSectionTextSafely: async (oldText: string, newText: string) => {
+      throw new real.VersionsTooBigToCompareError('time', summarizeLineChanges(oldText, newText));
     }
   };
 });
@@ -32,7 +33,7 @@ const fees = (price: number, extra: string[] = []) =>
 describe('line summary', () => {
   it('counts lines on one side only, keeping repeats and ignoring moves', () => {
     expect(summarizeLineChanges('a\nb\nb\nc', 'c\nb\na\nd\nd')).toBe(
-      '2 lines appear only in the new version and 1 only in the old (an edited line counts once in each). New: “d”; “d”. Old: “b”.'
+      '2 lines appear only in the new version and 1 only in the old (an edited line counts once in each). New: “d”. Old: “b”.'
     );
     expect(summarizeLineChanges('a\nb', 'b\na')).toBe('no lines were added or removed (their order or the heading may differ).');
     expect(summarizeLineChanges('a', 'a\n<b>x</b>')).toBe(
@@ -48,6 +49,27 @@ describe('line summary', () => {
     expect(Array.from(text).length).toBeLessThan(600);
     expect(text).not.toContain('\u202e');
     expect(encodeURIComponent(text)).toBeTruthy(); // Throws on half an emoji.
+  });
+
+  it('starts each excerpt near where the lines differ', () => {
+    const line = (price: number) => `${'A long description of the plan. '.repeat(6)}Price $${price} a month.`;
+    const text = summarizeLineChanges(line(45), line(95));
+    expect(text).toMatch(/New: “…[^”]*\$95 a month\.”\. Old: “…[^”]*\$45 a month\.”\./);
+  });
+
+  it('never shows the same quote twice', () => {
+    for (const [a, b] of [
+      ['Fee $5', 'Fee\u200b $5'],
+      ['Fee $5', 'Fee\u00a0$5'],
+      ['caf\u00e9', 'cafe\u0301'],
+      ['Fee $5\nx', 'Fee $5 \ny']
+    ]) {
+      const quotes = summarizeLineChanges(a!, b!).match(/“[^”]*”/g) ?? [];
+      expect(new Set(quotes).size).toBe(quotes.length);
+    }
+    expect(summarizeLineChanges('Fee $5', 'Fee\u200b $5')).toBe(
+      '1 line appears only in the new version and 1 only in the old (an edited line counts once in each).'
+    );
   });
 
   it('takes a moment on text as large as a page can be', () => {
@@ -96,5 +118,28 @@ describe('the notice for versions too big to compare', () => {
     expect(again.message).not.toBe(first.message);
     expect(again.monitor.lastError).toBe(again.message);
     expect(await notes()).toHaveLength(1);
+  }, 30_000);
+});
+
+describe('the count of a comparison that passed its limit', () => {
+  it('does not wait for jobs queued behind the comparison', async () => {
+    const real = await vi.importActual<typeof import('../src/lib/cleanRunner.js')>('../src/lib/cleanRunner.js');
+    const { config } = await import('../src/config.js');
+    const rows = (day: number) => Array.from({ length: 16_000 }, (_, i) => `Model ${i} costs $${i}.00, updated June ${day}.`).join('\n');
+    const { timeoutMs } = config.clean;
+    config.clean.timeoutMs = 2_000;
+    try {
+      const order: string[] = [];
+      const compare = real.diffSectionTextSafely(rows(1), rows(2)).catch((err) => {
+        order.push('compare');
+        return err as { lineSummary?: string };
+      });
+      const other = real.diffSectionTextSafely('a', 'b').then(() => order.push('other'));
+      expect(((await compare) as { lineSummary?: string }).lineSummary).toContain('16000 lines appear only in the new version');
+      expect(order).toEqual(['compare']);
+      await other;
+    } finally {
+      config.clean.timeoutMs = timeoutMs;
+    }
   }, 30_000);
 });

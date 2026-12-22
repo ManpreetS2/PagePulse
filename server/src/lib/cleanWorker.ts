@@ -11,12 +11,9 @@ const port = parentPort!;
 port.on('message', (job: Job) => {
   let reply: Reply;
   try {
-    const value =
-      job.kind === 'clean'
-        ? packPage(cleanPage(job.html, job.finalUrl))
-        : job.kind === 'compare'
-          ? diffSectionText(job.oldText, job.newText)
-          : summarizeLineChanges(job.oldText, job.newText);
+    // Sent ahead of the comparison, so it is at hand if that passes a limit.
+    if (job.kind === 'compare') port.postMessage({ lineSummary: summarizeLineChanges(job.oldText, job.newText) });
+    const value = job.kind === 'clean' ? packPage(cleanPage(job.html, job.finalUrl)) : diffSectionText(job.oldText, job.newText);
     reply = { ok: true, value };
   } catch (err) {
     const e = err as Error;

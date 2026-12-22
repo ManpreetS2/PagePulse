@@ -14,7 +14,7 @@ import { getDb } from '../db.js';
 import { config } from '../config.js';
 import type { ChangeRow, CheckFrequency, CleanedPage, DetectedChange, Fact, MeaningResult, MonitorRow, ParsedIntent, SnapshotRow } from '../types.js';
 import { fetchPage } from './fetcher.js';
-import { cleanPageSafely, diffSectionTextSafely, summarizeLineChangesSafely, PageTooComplexToReadError, VersionsTooBigToCompareError } from './cleanRunner.js';
+import { cleanPageSafely, diffSectionTextSafely, PageTooComplexToReadError, VersionsTooBigToCompareError } from './cleanRunner.js';
 import { extractFacts, summarizeFacts } from './extract.js';
 import { matchSectionToBaseline, SECTION_MATCH_MIN_CONFIDENCE } from './sectionMatch.js';
 import { getComparisonProvider } from './meaning.js';
@@ -406,7 +406,7 @@ export async function runCheck(monitorId: number): Promise<CheckOutcome> {
     } catch (err) {
       if (!(err instanceof VersionsTooBigToCompareError)) throw err;
       notCompared = err.message;
-      lineSummary = await summarizeLineChangesSafely(previous.cleanedSectionText, sectionText);
+      lineSummary = err.lineSummary;
     }
     // Deleting a monitor also deletes its snapshots, so there is nothing left to write.
     monitor = readMonitor(monitorId);
