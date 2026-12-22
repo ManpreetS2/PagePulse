@@ -61,7 +61,7 @@ export interface SuiteMetrics {
   confusion: { truePositives: number; falseNegatives: number; falsePositives: number; trueNegatives: number };
 }
 
-async function runScenario(scenario: EvalScenario, suiteId: string): Promise<ScenarioResult> {
+export async function runScenario(scenario: EvalScenario, suiteId: string): Promise<ScenarioResult> {
   const db = getDb();
   let monitor: MonitorRow | null = null;
   const result: ScenarioResult = {
@@ -92,6 +92,7 @@ async function runScenario(scenario: EvalScenario, suiteId: string): Promise<Sce
     // 4. Run the real check pipeline.
     const outcome = await runCheck(monitor.id);
     result.details.checkMessage = outcome.message;
+    if (outcome.monitorDeleted) throw new Error('The evaluation monitor was deleted while its check ran.');
 
     const latest = db
       .prepare('SELECT * FROM snapshots WHERE monitorId = ? ORDER BY id DESC LIMIT 1')
