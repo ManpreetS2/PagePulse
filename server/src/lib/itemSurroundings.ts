@@ -72,9 +72,7 @@ function inOtherCard(n: TreeNode, own: Set<TreeNode>): boolean {
 }
 
 /** Widgets that are not about the product itself. */
-const ELSEWHERE = /review|rating|testimonial|related|recommend|upsell|cross-?sell|bought|similar|newsletter|subscri|deliver|shipping|return|hours|faq|carousel|slide|banner|swiper|theme|filter|sort|guide|chart/i;
-const LABELS_ELSEWHERE = /\b(parcel|guide|chart|text|font|theme|review|sort|filter|deliver|shipping|newsletter|gift|wrap|your|returns?)/i;
-
+const ELSEWHERE = /review|rating|testimonial|related|recommend|upsell|cross-?sell|bought|similar|newsletter|subscri|deliver|shipping|return|hours|faq|carousel|slide|banner|swiper|theme|filter|sort|guide|chart|add-?on|extra|gift|accessor|feature|donat/i;
 /** Is this in a part of the page that is about something else? The item's own ancestors do not count. */
 function isElsewhere(n: TreeNode, own: Set<TreeNode>): boolean {
   for (let x: TreeNode | null = n; x && !own.has(x); x = x.parent) {
@@ -135,13 +133,15 @@ function optionText(n: TreeNode): string {
   return withoutStock(text.replace(/\s+/g, ' ').trim().toLowerCase()) || n.children[0]?.alt.toLowerCase() || n.attrs.get('value')?.toLowerCase() || '';
 }
 
-/** The words just before a set of options, or its own legend. */
-function labelBefore(box: TreeNode): string {
+/** The short text just before a set of options, or its own legend: what the choice is for. "" when there is none. */
+function labelBefore(box: TreeNode, item: Set<TreeNode>): string {
   const own = box.children[0];
-  if (own && !OPTION.has(own.tag) && own.text) return own.text;
   const siblings = box.parent?.children ?? [];
-  for (let i = box.index - 1; i >= 0; i--) if (isShown(siblings[i]!) && siblings[i]!.text) return siblings[i]!.text;
-  return '';
+  let before = own && !OPTION.has(own.tag) && own.text ? own : undefined;
+  for (let i = box.index - 1; i >= 0 && !before; i--) if (isShown(siblings[i]!) && siblings[i]!.text) before = siblings[i];
+  // The item itself, or another set of options, does not label this one.
+  if (!before || item.has(before) || before.text.length > 60 || before.children.some((c) => OPTION.has(c.tag))) return '';
+  return before.text;
 }
 
 function contains(box: TreeNode, n: TreeNode | null): boolean {
@@ -165,9 +165,10 @@ function readPicks(nodes: TreeNode[], name: TreeNode, own: Set<TreeNode>): Pick[
     const texts = options.map(textOf);
     // Without a name of its own, an option cannot be recognised next time.
     if (texts.some((t) => !t || t.length > 80) || new Set(texts).size !== texts.length) return;
-    const label = labelBefore(box);
-    if (ELSEWHERE.test(field) || (label.length <= 60 && LABELS_ELSEWHERE.test(label)) || isElsewhere(box, own)) return;
+    const label = labelBefore(box, own);
     const labelled = CHOICE_LABEL.test(label) || [...box.classes, field].some((c) => CHOICE_CLASS.test(c));
+    // A label that does not name a product choice ("Gift bag", "How it fits") means the choice is about that.
+    if ((label && !labelled) || ELSEWHERE.test(field) || isElsewhere(box, own)) return;
     const kind = labelled ? 'labelled' : kindOf(textOf(picked[0]!));
     if (!kind || (!PAGE_WIDE.has(kind) && !besideItem(box, name, own))) return;
     picks.push([short(textOf(picked[0]!)), texts.map(short), kind]);
@@ -207,31 +208,23 @@ function readPicks(nodes: TreeNode[], name: TreeNode, own: Set<TreeNode>): Pick[
 
 /* ----------------------------- product codes ----------------------------- */
 
-const CODE = /^(?:sku|mpn|gtin|productid|(?:product|variant)[-_](?:id|code))$/i;
+const CODE = /^(?:sku|mpn|gtin\d*|productid)$/i;
 const CODE_VALUE = /^[\w-]{1,40}$/;
-const BUY = /^(?:add to (?:cart|basket|bag)|buy(?: it)?(?: now)?|order(?: now)?|pre-?order|check ?out)$/i;
 const CODE_LINE = /^(?:sku|ref(?:erence)?|(?:item|product|article|model)?\s*(?:code|no|number|id)|mpn|gtin)?\s*[.:#]?\s*$/i;
 
-/** The item's own code: in a form that only buys, or on a line that only gives the code. */
-function isOwnCode(n: TreeNode): boolean {
-  if (n.tag !== 'input') return CODE_LINE.test((n.parent!.text.length <= 80 ? n.parent!.text : n.text + '?').replace(n.text, ''));
-  let form = n.parent;
-  while (form && form.tag !== 'form') form = form.parent;
-  if (!form || form.text.length > TEXT_CAP) return false;
-  return BUY.test(form.text);
-}
-
+/**
+ * Only a code shown on a line of its own. Hidden form values also change with
+ * sales and price lists, or belong to other products.
+ */
 function readCodes(nodes: TreeNode[], name: TreeNode, own: Set<TreeNode>): Record<string, string> {
   const found = new Map<string, Set<string>>();
   for (const n of nodes) {
-    if (!isShown(n) || n.depth > MAX_DEPTH || !n.parent) continue;
-    const field = n.tag === 'input' ? (n.attrs.get('name') ?? '') : n.itemprop;
-    const value = n.tag === 'input' ? (n.attrs.get('value') ?? '') : n.text;
-    if (!CODE.test(field) || !CODE_VALUE.test(value)) continue;
-    if (!besideItem(n, name, own) || !isOwnCode(n) || isElsewhere(n, own)) continue;
-    const values = found.get(field) ?? new Set();
-    values.add(value);
-    found.set(field, values);
+    if (!CODE.test(n.itemprop) || !CODE_VALUE.test(n.text) || !isShown(n) || n.depth > MAX_DEPTH || !n.parent) continue;
+    if (n.parent.text.length > 80 || !CODE_LINE.test(n.parent.text.replace(n.text, ''))) continue;
+    if (!besideItem(n, name, own) || isElsewhere(n, own)) continue;
+    const values = found.get(n.itemprop) ?? new Set();
+    values.add(n.text);
+    found.set(n.itemprop, values);
   }
   // Several values under one name are a list to choose from, not this item's code.
   return Object.fromEntries([...found].filter(([, values]) => values.size === 1).map(([field, [value]]) => [field.toLowerCase(), short(value!)]));
@@ -250,13 +243,13 @@ const NO_TAX = new RegExp(
 );
 /** A bare "Used" or "Open box" can be a side offer; these words on a line alone describe the item shown. */
 const CONDITION_BADGE = /^(?:(?:certified|seller|manufacturer|factory)\s+)*(?:refurbished|ex[- ]display)\.?$/;
-/** An unnamed "Replaced by …" must name a product (a capital letter), and a named subject must be this item. */
-const REPLACED = /^(?:discontinued\W+)?(.*?)\s*(?:\b(?:has been|is now|was)\s+)?(?:now\s+)?\b(?:replaced|superseded|succeeded) by (?:the |our )?(.+)$/i;
+/** The line must say only this: "…, so the last ones are cheaper" is about a real price. */
+const REPLACED =
+  /^(discontinued\W+)?(.*?)\s*(?:\b(?:has been|is now|was)\s+)?(?:now\s+)?\b(?:replaced|superseded|succeeded) by (?:the |our )?([^.,;:!?()–—]{2,60})(?:,? (?:shown|pictured) (?:here|above|below))?\.?$/i;
 const THIS_ITEM = /^(?:this|the)(?: (?:item|product|model|version))?$/i;
 const NOT_A_PRODUCT = /\b(?:this|these|packag\w*|wrap\w*|box|chat|email|phone|app|clear\w*|reduc\w*|remaining|last few|while stocks)\b/i;
 const SHOWING = /^(?:you(?:'re|’re| are)\s+)?(?:now\s+|currently\s+)*(?:showing|viewing|pictured)\s*:\s*(.+?)\.?$/i;
 const LABEL = /^(size|colou?r|capacity|storage|pack(?: size)?|condition)\s*:\s*(.{1,60})$/;
-const VAGUE = /\b(?:select|choose|various|assorted|mixed|multi\w*|any|all|as shown|new|see|more|and|or)\b/;
 
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
@@ -264,10 +257,11 @@ function namesAnotherProduct(line: string, itemName: string): boolean {
   const own = wordsOf(itemName);
   let m = line.match(REPLACED);
   if (m) {
-    const subject = m[1]!.replace(/[\s.:,;–—-]+$/, '').trim();
-    const by = m[2]!;
+    const subject = m[2]!.trim();
+    const by = m[3]!;
     if (NOT_A_PRODUCT.test(by)) return false;
-    if (!subject) return /^[\p{Lu}\d]/u.test(by);
+    // With no subject it must be the same sort of thing as this item, or follow "Discontinued".
+    if (!subject) return m[1] !== undefined || wordsOf(by).at(-1) === own.at(-1);
     // "This model", or the item's name or the start of it.
     const named = wordsOf(subject.replace(/^the /i, ''));
     return THIS_ITEM.test(subject) || (named.length > 0 && named.every((w, i) => w === own[i]));
@@ -285,9 +279,8 @@ function choiceIn(line: string): [string, string] | null {
   if (!m) return null;
   const label = m[1]!.replace('colour', 'color');
   const value = withoutStock(m[2]!);
-  if (label === 'color') return /^\p{L}+(?: \p{L}+)?$/u.test(value) && !VAGUE.test(value) ? [label, value] : null;
   const kind = kindOf(value);
-  return kind === (label === 'condition' ? 'condition' : 'size') ? [label, value] : null;
+  return kind === (label === 'color' ? 'colour' : label === 'condition' ? 'condition' : 'size') ? [label, value] : null;
 }
 
 /** What a line says about the price or product, or null. Reworded lines that mean the same read the same. */

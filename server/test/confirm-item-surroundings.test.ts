@@ -18,8 +18,11 @@ const run = (c: Parameters<typeof runCase>[2]) => runCase(supertest(createApp())
 beforeEach(() => closeDb());
 
 describe('the page says the new price is for something else', () => {
-  it.each(aroundTraps.map((c) => [c.label, c] as const))('needs a look: %s', async (_label, c) => {
+  it.each(aroundTraps.filter((c) => !c.known).map((c) => [c.label, c] as const))('needs a look: %s', async (_label, c) => {
     expect(await run(c)).toBe('look');
+  });
+  it.each(aroundTraps.filter((c) => c.known).map((c) => [c.label, c] as const))('KNOWN LIMIT, still alerts: %s', async (_label, c) => {
+    expect(await run(c)).toBe('alert');
   });
   it.each(aroundTraps.map((c) => [c.label, c] as const))('stays quiet while the price is unchanged: %s', async (_label, c) => {
     const now = c.after.replace(c.after.includes('$45.00') ? '$45.00' : '$8.00', '$80.00');

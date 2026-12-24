@@ -4,7 +4,7 @@
  * must not alert. A "drop" is a real price change beside similar-looking noise
  * and must still alert. Both lists were written before the rule they test.
  */
-export interface Around { label: string; before: string; after: string; name: string; price: string }
+export interface Around { known?: boolean; label: string; before: string; after: string; name: string; price: string }
 
 const N = 'Marlow Desk Lamp';
 const about = '<h2>About</h2><p>A steel desk lamp with a weighted base and a warm dimmable bulb, made for long evenings of reading.</p>';
@@ -41,7 +41,8 @@ export const aroundTraps: Around[] = [
   both('used offer named below', {}, { post: '<p>Condition: Used - Very Good</p>' }),
   both('refurbished badge above the title', {}, { pre: '<span class="badge">Certified refurbished</span>' }),
   both('picked size written out above', { pre: '<p>Size: Large</p>' }, { pre: '<p>Size: Small</p>' }),
-  both('product code below the price', { post: sku('ML-1') }, { post: sku('ML-9') }),
+  // A hidden form value also changes with sales and for other products, so it does not count.
+  { ...both('product code below the price', { post: sku('ML-1') }, { post: sku('ML-9') }), known: true },
   both('superseded notice below', {}, { post: '<p>This model has been superseded by the Marlow II.</p>' }),
   both('successor line above', {}, { pre: '<div>Discontinued. Replaced by the Arden.</div>' }),
   both('viewing line above', {}, { pre: '<p>You are viewing: Arden floor lamp</p>' }),

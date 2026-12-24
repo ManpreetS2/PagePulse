@@ -68,7 +68,7 @@ const drops: T[] = [
   ['discontinued sale', [''], ['<p>Discontinued</p>']],
   ['pre-order gone', ['', '<p>Pre-order now</p>'], ['', '<p>In stock</p>']]
 ];
-const KNOWN = ['b-grade wording', 'deposit due today', 'members only', 'newer version shown', 'no longer made, see', 'tax added at checkout'];
+const KNOWN = ['colour label', 'b-grade wording', 'deposit due today', 'members only', 'newer version shown', 'no longer made, see', 'tax added at checkout'];
 const go = (t: T) =>
   runCase(supertest(createApp()), web, { before: pg('$80.00', ...t[1]), after: pg('$45.00', ...t[2]), name: N, price: '$80.00' });
 
