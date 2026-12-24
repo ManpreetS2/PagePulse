@@ -8,6 +8,7 @@
  * for the user to look at, never a guess.
  */
 import { append, join, PageTooComplexError, parseTree, TEXT_CAP, type TreeNode } from './htmlTree.js';
+import { readSurroundings, surroundingsChanged, type Compared, type Surroundings } from './itemSurroundings.js';
 import { findPrices, type PriceToken } from './priceText.js';
 import { sha256 } from './textUtils.js';
 
@@ -69,6 +70,8 @@ interface PriceLocator {
   cells?: number;
   /** flow, in a listing: how far above the block the item's own card is. */
   card?: number;
+  /** What the rest of the page said about the item when its price was last read. Missing until the first read on older items. */
+  around?: Surroundings;
 }
 export interface PriceValue {
   currency: string;
@@ -639,12 +642,13 @@ export function confirmItem(html: string, choice: { nameId: string; priceId: str
   // Only accept a choice that the next check can find again on this same page.
   const again = locate(page, columns);
   if (!again.ok || again.token.amount !== token.amount || again.token.raw !== token.raw) throw unsure();
+  columns.itemPriceLocator = again.locator;
   return columns;
 }
 
 /* --------------------------------- read --------------------------------- */
 
-type Located = { ok: true; token: PriceToken } | { ok: false; problem: string };
+type Located = { ok: true; token: PriceToken; locator: string } | { ok: false; problem: string };
 
 function locate(page: Page, item: ItemColumns): Located {
   const nameLoc = JSON.parse(item.itemNameLocator) as NameLocator;
@@ -692,19 +696,31 @@ function locate(page: Page, item: ItemColumns): Located {
 
   const missing = fail(`PagePulse cannot find the price for “${name}” where it was.`);
   let block: Block | null = null;
+  const whole = (n: TreeNode): Compared => ({ parent: n.parent!, first: n, last: n });
+  let compared = whole(slot.node);
   if (loc.kind === 'row' || loc.kind === 'column') {
     const cells = tableCells(page, slot.node, loc);
-    if (cells) block = blockOf([cells.price], cells.price.parent!, cells.extra);
+    if (cells) {
+      block = blockOf([cells.price], cells.price.parent!, cells.extra);
+      compared = whole(closest(cells.price, 'table')!);
+    }
   } else if (loc.kind === 'dl') {
     const dt = closest(slot.node, 'dt');
-    if (dt) block = blockOf(definitionParts(dt), dt.parent!);
+    if (dt) {
+      block = blockOf(definitionParts(dt), dt.parent!);
+      compared = whole(closest(dt, 'dl') ?? dt);
+    }
   } else {
     const marks = loc.card === undefined ? [] : cardMarks(slot.block, loc.card);
     if (slot.node === slot.block || loc.span === 0) {
       block = blockOf([slot.block], slot.block.parent!, marks);
+      compared = whole(slot.block);
     } else {
       const flow = flowParts(slot.block, slot.node, loc.span!, loc.before!, loc.tail!);
-      if (flow) block = blockOf(flow.parts, slot.block, marks);
+      if (flow) {
+        block = blockOf(flow.parts, slot.block, marks);
+        compared = { parent: slot.block, first: flow.parts[0]!, last: flow.parts.at(-1)! };
+      }
     }
   }
   if (!block) return missing;
@@ -714,23 +730,35 @@ function locate(page: Page, item: ItemColumns): Located {
   if (token.currency !== before.currency) {
     return fail(`The price for “${name}” changed currency (${before.text} → ${token.raw}).`);
   }
-  if (token.ambiguous) return fail(`PagePulse cannot read the price for “${name}” for certain.`);
-  if (token.range) return fail(`The price for “${name}” is now a range.`);
-  if (block.tokens.length !== loc.count) return fail(`Another price appeared or disappeared next to the one for “${name}”.`);
+  if (token.ambiguous) return fail(`PagePulse cannot read the price for “${name}” (${token.raw}) for certain.`);
+  if (token.range) return fail(`The price for “${name}” is now a range (${token.raw}).`);
+  if (block.tokens.length !== loc.count) return fail(`Another price appeared or disappeared next to the one for “${name}”, which may now be ${token.raw}.`);
   // New wording around an unchanged price raises nothing. A different number there
   // is only believed when everything else about the block is as it was.
   if (block.shape !== loc.shape && token.amount !== before.amount) {
-    return fail(`The text around the price for “${name}” changed, so the new number may not be its price.`);
+    return fail(`The text around the price for “${name}” changed, so the new number (${token.raw}) may not be its price.`);
   }
-  return { ok: true, token };
+  const around = readSurroundings(page.nodes, slot.node, name, compared);
+  if (loc.around && token.amount !== before.amount) {
+    const why = surroundingsChanged(loc.around, around);
+    if (why) return fail(`The number for “${name}” changed to ${token.raw}, but ${why}, so it may not be the same price.`);
+  }
+  // Kept up to date with every price read, so only a sign that changes together with the number counts.
+  return { ok: true, token, locator: JSON.stringify({ ...loc, around }) };
 }
 
 /** Find the confirmed item on a freshly fetched page. */
 export function readItem(html: string, item: ItemColumns): ItemReading {
+  const found = checkItem(html, item);
+  return found.ok ? { ok: true, price: found.price } : found;
+}
+
+/** As readItem, with the locator to save for the next check. */
+export function checkItem(html: string, item: ItemColumns): { ok: true; price: PriceValue; locator: string } | { ok: false; problem: string } {
   try {
     const found = locate(load(html), item);
     if (!found.ok) return found;
-    return { ok: true, price: { currency: found.token.currency, amount: found.token.amount, text: found.token.raw } };
+    return { ok: true, price: { currency: found.token.currency, amount: found.token.amount, text: found.token.raw }, locator: found.locator };
   } catch (err) {
     console.error('[item] could not read the page:', err);
     return { ok: false, problem: 'PagePulse could not read the item on this page.' };

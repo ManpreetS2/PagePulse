@@ -51,7 +51,7 @@ const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input'
 const UNSHOWN = new Set(['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'canvas', 'object']);
 const STRUCK = new Set(['s', 'del', 'strike']);
 const HEADING = /^h[1-6]$/;
-const BLOCK = new Set([
+export const BLOCK = new Set([
   'address', 'article', 'aside', 'blockquote', 'br', 'dd', 'div', 'dl', 'dt', 'figure', 'figcaption', 'footer', 'form',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'td', 'th',
   'tr', 'ul', 'button', 'option'

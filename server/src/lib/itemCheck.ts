@@ -4,7 +4,7 @@
  */
 import { getDb } from '../db.js';
 import type { ChangeRow, DetectedChange, MonitorRow } from '../types.js';
-import { readItem, type ItemColumns, type PriceValue } from './item.js';
+import { checkItem, type ItemColumns, type PriceValue } from './item.js';
 import { matchIntent, parseIntent } from './intent.js';
 import { findPrices } from './priceText.js';
 import { createNotification } from './notify.js';
@@ -41,11 +41,13 @@ export function checkConfirmedItem(
   if (itemKey(monitor) !== keyAtStart) return { ...nothing, problem: monitor.itemProblem };
 
   const db = getDb();
-  const reading = readItem(html, monitor as MonitorRow & ItemColumns);
+  const reading = checkItem(html, monitor as MonitorRow & ItemColumns);
   if (!reading.ok) {
     db.prepare("UPDATE monitors SET itemProblem = ?, updatedAt = datetime('now') WHERE id = ?").run(reading.problem, monitor.id);
-    // Tell the user once, not on every check while it stays that way.
-    if (!monitor.itemProblem) {
+    // Tell the user once, not on every check while it stays that way, but again
+    // when the held-back number (part of the text) moves: it may be a real drop.
+    const newNumber = reading.problem !== monitor.itemProblem && findPrices(reading.problem.replace(monitor.itemName, '')).length > 0;
+    if (!monitor.itemProblem || newNumber) {
       createNotification(monitor.id, null, `Needs a look: ${monitor.name}`, `${reading.problem} No price alert was sent. Confirm the item and price again.`);
     }
     return { ...nothing, problem: reading.problem };
@@ -53,8 +55,9 @@ export function checkConfirmedItem(
 
   const before = JSON.parse(monitor.itemPrice!) as PriceValue;
   const now = reading.price;
-  db.prepare("UPDATE monitors SET itemProblem = NULL, itemPrice = ?, updatedAt = datetime('now') WHERE id = ?").run(
+  db.prepare("UPDATE monitors SET itemProblem = NULL, itemPrice = ?, itemPriceLocator = ?, updatedAt = datetime('now') WHERE id = ?").run(
     JSON.stringify(now),
+    reading.locator,
     monitor.id
   );
   if (now.amount === before.amount) return nothing;

@@ -49,9 +49,11 @@ export const ownTraps: Trap[] = [
   t('cards: item loses its price', cards([N, '$80.00'], ['Tern', '$45.00']), cards([N, 'Sold out'], ['Tern', '$45.00'])),
   t('cards: price is the deposit', cards([N, '$80.00']), cards([N, '$10.00 deposit'])),
 
-  /* Still alert: what changed is outside the block that ties name to price. */
+  /* What changed is outside the block that ties name to price. */
+  /* Still alerts: superseded models often get real price cuts, so "replaced by" does not hold a price back. */
   t('notice above the name, price block identical', base, stove(price('$45.00', '<button>Buy</button>'), '<p>Replaced by the Tern stove.</p>'), { known: true }),
-  t('successor named below the price block', base, stove(price('$45.00', '<button>Buy</button>'), '', '<p>Now showing: Tern stove.</p>'), { known: true }),
-  t('table caption changes the unit', table(['Ticket', 'Price'], ['Adult', '$80.00']), table(['Ticket', 'Price'], ['Adult', '$8.00']).replace('<table>', '<p>Per day from now.</p><table>'), { ...tab, known: true }),
+  t('successor named below the price block', base, stove(price('$45.00', '<button>Buy</button>'), '', '<p>Now showing: Tern stove.</p>')),
+  t('table caption changes the unit', table(['Ticket', 'Price'], ['Adult', '$80.00']), table(['Ticket', 'Price'], ['Adult', '$8.00']).replace('<table>', '<p>Per day from now.</p><table>'), tab),
+  /* Still alerts: the page is identical to one where the same item got cheaper. */
   t('same wording, another product under the old name', base, buy('$45.00'), { known: true })
 ];
