@@ -4,7 +4,7 @@
 #   docker build -t pagepulse .
 #   docker run -p 3000:3000 -v pagepulse-data:/app/data pagepulse
 
-FROM node:22-slim AS build
+FROM node:25-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
@@ -14,7 +14,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-slim
+FROM node:25-slim
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
