@@ -1,8 +1,9 @@
 /**
  * Two sets of pages to measure the rule in itemSurroundings.ts. The first was
  * run once (22 of 30 real drops alerted, 21 of 24 traps were held back) and
- * then used to narrow the rule. The second was written after that, and the
- * rule was not changed again. MISSED and HELD list what is still wrong.
+ * then used to narrow the rule. The second was written after that and
+ * run once too (22 of 26 and 20 of 24). A review then had "replaced by" removed
+ * and codes compared without punctuation. MISSED and HELD list what is wrong now.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
@@ -91,7 +92,7 @@ const traps: T[] = [
 ];
 
 const HELD: string[] = [];
-const MISSED = ['product id in the buy form', 'successor shown', 'spare part shown', 'ex-rental stock'];
+const MISSED = ['replaced notice', 'superseded, no subject', 'product id in the buy form', 'successor shown', 'spare part shown', 'ex-rental stock'];
 const run = ([, a, b]: T) => runCase(supertest(createApp()), web, { before: pg('$80.00', ...a), after: pg('$45.00', ...b), name: N, price: '$80.00' });
 
 describe('real drops', () => {
@@ -163,8 +164,8 @@ const traps2: T[] = [
   ['trade-in price', [''], ['<p>Price after trade-in</p>']],
   ['bundle price', [''], ['<p>When bought with any hob</p>']]
 ];
-const HELD2 = ['ribbon colour without a label', 'another item by size in the side column', 'size written another way', 'code format changes'];
-const MISSED2 = ['lid only', 'shop-soiled', 'trade-in price', 'bundle price'];
+const HELD2 = ['ribbon colour without a label', 'another item by size in the side column', 'size written another way'];
+const MISSED2 = ['name replaced', 'discontinued, replaced', 'lid only', 'shop-soiled', 'trade-in price', 'bundle price'];
 const run2 = ([, a, b]: T) => runCase(supertest(createApp()), web, { before: shop('$80.00', ...a), after: shop('$45.00', ...b), name: M, price: '$80.00' });
 
 describe('second set, real drops', () => {

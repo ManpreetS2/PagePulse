@@ -43,8 +43,9 @@ export const aroundTraps: Around[] = [
   both('picked size written out above', { pre: '<p>Size: Large</p>' }, { pre: '<p>Size: Small</p>' }),
   // A hidden form value also changes with sales and for other products, so it does not count.
   { ...both('product code below the price', { post: sku('ML-1') }, { post: sku('ML-9') }), known: true },
-  both('superseded notice below', {}, { post: '<p>This model has been superseded by the Marlow II.</p>' }),
-  both('successor line above', {}, { pre: '<div>Discontinued. Replaced by the Arden.</div>' }),
+  // Superseded models often get real price cuts, so these notices do not count.
+  { ...both('superseded notice below', {}, { post: '<p>This model has been superseded by the Marlow II.</p>' }), known: true },
+  { ...both('successor line above', {}, { pre: '<div>Discontinued. Replaced by the Arden.</div>' }), known: true },
   both('viewing line above', {}, { pre: '<p>You are viewing: Arden floor lamp</p>' }),
   both('unit line below', {}, { post: '<p>Price shown is per week.</p>' }),
   both('tax line below', {}, { post: '<p>All prices exclude VAT.</p>' }),

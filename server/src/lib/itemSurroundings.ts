@@ -38,6 +38,8 @@ const MAX_LINE = 160;
 const MAX_DEPTH = 100;
 const MAX_SIBLINGS = 200;
 
+/** "IK-20", "ik 20" and "IK20" are the same code. */
+const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 const short = (text: string) => sha256(text).slice(0, 10);
 const isShown = (n: TreeNode) => !n.hidden && !n.struck;
 const remember = (test: (n: TreeNode) => boolean) => {
@@ -223,7 +225,7 @@ function readCodes(nodes: TreeNode[], name: TreeNode, own: Set<TreeNode>): Recor
     if (n.parent.text.length > 80 || !CODE_LINE.test(n.parent.text.replace(n.text, ''))) continue;
     if (!besideItem(n, name, own) || isElsewhere(n, own)) continue;
     const values = found.get(n.itemprop) ?? new Set();
-    values.add(n.text);
+    values.add(plain(n.text));
     found.set(n.itemprop, values);
   }
   // Several values under one name are a list to choose from, not this item's code.
@@ -243,31 +245,19 @@ const NO_TAX = new RegExp(
 );
 /** A bare "Used" or "Open box" can be a side offer; these words on a line alone describe the item shown. */
 const CONDITION_BADGE = /^(?:(?:certified|seller|manufacturer|factory)\s+)*(?:refurbished|ex[- ]display)\.?$/;
-/** The line must say only this: "…, so the last ones are cheaper" is about a real price. */
-const REPLACED =
-  /^(discontinued\W+)?(.*?)\s*(?:\b(?:has been|is now|was)\s+)?(?:now\s+)?\b(?:replaced|superseded|succeeded) by (?:the |our )?([^.,;:!?()–—]{2,60})(?:,? (?:shown|pictured) (?:here|above|below))?\.?$/i;
-const THIS_ITEM = /^(?:this|the)(?: (?:item|product|model|version))?$/i;
-const NOT_A_PRODUCT = /\b(?:this|these|packag\w*|wrap\w*|box|chat|email|phone|app|clear\w*|reduc\w*|remaining|last few|while stocks)\b/i;
 const SHOWING = /^(?:you(?:'re|’re| are)\s+)?(?:now\s+|currently\s+)*(?:showing|viewing|pictured)\s*:\s*(.+?)\.?$/i;
 const LABEL = /^(size|colou?r|capacity|storage|pack(?: size)?|condition)\s*:\s*(.{1,60})$/;
 
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
+/**
+ * "Now showing: Tern stove" on a page for a stove: the same sort of thing,
+ * under another name. "Replaced by …" does not count: a superseded model often
+ * gets a real price cut.
+ */
 function namesAnotherProduct(line: string, itemName: string): boolean {
   const own = wordsOf(itemName);
-  let m = line.match(REPLACED);
-  if (m) {
-    const subject = m[2]!.trim();
-    const by = m[3]!;
-    if (NOT_A_PRODUCT.test(by)) return false;
-    // With no subject it must be the same sort of thing as this item, or follow "Discontinued".
-    if (!subject) return m[1] !== undefined || wordsOf(by).at(-1) === own.at(-1);
-    // "This model", or the item's name or the start of it.
-    const named = wordsOf(subject.replace(/^the /i, ''));
-    return THIS_ITEM.test(subject) || (named.length > 0 && named.every((w, i) => w === own[i]));
-  }
-  // "Now showing: Tern stove" on a page for a stove: the same sort of thing, under another name.
-  m = line.match(SHOWING);
+  const m = line.match(SHOWING);
   if (!m) return false;
   const shown = wordsOf(m[1]!);
   return shown.length > 1 && shown.at(-1) === own.at(-1) && shown.some((w) => !own.includes(w)) && !own.every((w) => shown.includes(w));
@@ -394,8 +384,9 @@ export function surroundingsChanged(was: Surroundings, now: Surroundings): strin
     if (same.length && !same.some(([other]) => other === picked)) return 'a different option is picked on the page';
   }
   // "Oak" and "natural oak" may be the same choice.
-  const same = (a: string[], b: string[]) => a.every((w) => b.includes(w)) || b.every((w) => a.includes(w));
-  const moved = Object.keys(was.labels).some((k) => Object.hasOwn(now.labels, k) && !same(wordsOf(was.labels[k]!), wordsOf(now.labels[k]!)));
+  const covers = (a: string[], b: string[]) => a.every((w) => b.includes(w));
+  const same = (a: string, b: string) => plain(a) === plain(b) || covers(wordsOf(a), wordsOf(b)) || covers(wordsOf(b), wordsOf(a));
+  const moved = Object.keys(was.labels).some((k) => Object.hasOwn(now.labels, k) && !same(was.labels[k]!, now.labels[k]!));
   if (moved) return 'a different option is picked on the page';
   if (Object.keys(was.codes).some((k) => Object.hasOwn(now.codes, k) && was.codes[k] !== now.codes[k])) return 'the product code on the page changed';
   if (was.says.join('|') !== now.says.join('|')) return 'a note near it about what the price is for changed';
