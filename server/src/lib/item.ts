@@ -70,7 +70,7 @@ interface PriceLocator {
   cells?: number;
   /** flow, in a listing: how far above the block the item's own card is. */
   card?: number;
-  /** What the rest of the page said about the item. Missing on items confirmed before this was saved. */
+  /** What the rest of the page said about the item when its price was last read. Missing until the first read on older items. */
   around?: Surroundings;
 }
 export interface PriceValue {
@@ -642,14 +642,13 @@ export function confirmItem(html: string, choice: { nameId: string; priceId: str
   // Only accept a choice that the next check can find again on this same page.
   const again = locate(page, columns);
   if (!again.ok || again.token.amount !== token.amount || again.token.raw !== token.raw) throw unsure();
-  loc.around = readSurroundings(page.nodes, again.node, name.text, again.compared);
-  columns.itemPriceLocator = JSON.stringify(loc);
+  columns.itemPriceLocator = again.locator;
   return columns;
 }
 
 /* --------------------------------- read --------------------------------- */
 
-type Located = { ok: true; token: PriceToken; node: TreeNode; compared: Compared } | { ok: false; problem: string };
+type Located = { ok: true; token: PriceToken; locator: string } | { ok: false; problem: string };
 
 function locate(page: Page, item: ItemColumns): Located {
   const nameLoc = JSON.parse(item.itemNameLocator) as NameLocator;
@@ -731,27 +730,35 @@ function locate(page: Page, item: ItemColumns): Located {
   if (token.currency !== before.currency) {
     return fail(`The price for “${name}” changed currency (${before.text} → ${token.raw}).`);
   }
-  if (token.ambiguous) return fail(`PagePulse cannot read the price for “${name}” for certain.`);
-  if (token.range) return fail(`The price for “${name}” is now a range.`);
-  if (block.tokens.length !== loc.count) return fail(`Another price appeared or disappeared next to the one for “${name}”.`);
+  if (token.ambiguous) return fail(`PagePulse cannot read the price for “${name}” (${token.raw}) for certain.`);
+  if (token.range) return fail(`The price for “${name}” is now a range (${token.raw}).`);
+  if (block.tokens.length !== loc.count) return fail(`Another price appeared or disappeared next to the one for “${name}”, which may now be ${token.raw}.`);
   // New wording around an unchanged price raises nothing. A different number there
   // is only believed when everything else about the block is as it was.
   if (block.shape !== loc.shape && token.amount !== before.amount) {
-    return fail(`The text around the price for “${name}” changed, so the new number may not be its price.`);
+    return fail(`The text around the price for “${name}” changed, so the new number (${token.raw}) may not be its price.`);
   }
+  const around = readSurroundings(page.nodes, slot.node, name, compared);
   if (loc.around && token.amount !== before.amount) {
-    const why = surroundingsChanged(loc.around, readSurroundings(page.nodes, slot.node, name, compared));
-    if (why) return fail(`The number for “${name}” changed, but ${why}, so it may not be the same price.`);
+    const why = surroundingsChanged(loc.around, around);
+    if (why) return fail(`The number for “${name}” changed to ${token.raw}, but ${why}, so it may not be the same price.`);
   }
-  return { ok: true, token, node: slot.node, compared };
+  // Kept up to date with every price read, so only a sign that changes together with the number counts.
+  return { ok: true, token, locator: JSON.stringify({ ...loc, around }) };
 }
 
 /** Find the confirmed item on a freshly fetched page. */
 export function readItem(html: string, item: ItemColumns): ItemReading {
+  const found = checkItem(html, item);
+  return found.ok ? { ok: true, price: found.price } : found;
+}
+
+/** As readItem, with the locator to save for the next check. */
+export function checkItem(html: string, item: ItemColumns): { ok: true; price: PriceValue; locator: string } | { ok: false; problem: string } {
   try {
     const found = locate(load(html), item);
     if (!found.ok) return found;
-    return { ok: true, price: { currency: found.token.currency, amount: found.token.amount, text: found.token.raw } };
+    return { ok: true, price: { currency: found.token.currency, amount: found.token.amount, text: found.token.raw }, locator: found.locator };
   } catch (err) {
     console.error('[item] could not read the page:', err);
     return { ok: false, problem: 'PagePulse could not read the item on this page.' };
