@@ -102,3 +102,76 @@ describe('traps', () => {
   it.each(traps.filter(([l]) => !MISSED.includes(l)))('needs a look: %s', async (...t) => expect(await run(t)).toBe('look'));
   it.each(traps.filter(([l]) => MISSED.includes(l)))('KNOWN LIMIT, still alerts: %s', async (...t) => expect(await run(t)).toBe('alert'));
 });
+
+const M = 'Isla Copper Kettle';
+/** A different layout: divs, a side column and the price before the button in one box. */
+const shop = (price: string, box = '', above = '', side = '', low = '') =>
+  `<html><head><title>${M}</title></head><body><div class="top">${above}</div><div class="product"><div class="left"><h1>${M}</h1><div class="cost"><b>${price}</b></div>${box}</div><div class="right">${side}</div></div>` +
+  `<div class="info"><h2>More about it</h2><p>A spun copper kettle with a whistle and a riveted handle, made to last for decades on any gas hob.</p></div>${low}</body></html>`;
+
+const drops2: T[] = [
+  ['collection slot moves', [opts('button', 'class="selected"', 0, ['Morning', 'Evening'])], [opts('button', 'class="selected"', 1, ['Morning', 'Evening'])]],
+  ['country picker', ['', sel('country', 0, ['United Kingdom', 'Ireland'])], ['', sel('country', 1, ['United Kingdom', 'Ireland'])]],
+  ['picture thumbnails by colour of light', ['', '', opts('a', 'class="active"', 0, ['Front', 'Handle'])], ['', '', opts('a', 'class="active"', 1, ['Front', 'Handle'])]],
+  ['engraving size', [`<p>Engraving letters</p>${opts('li', 'class="active"', 0, ['Small', 'Large'])}`], [`<p>Engraving letters</p>${opts('li', 'class="active"', 1, ['Small', 'Large'])}`]],
+  ['ribbon colour', [`<p>Ribbon</p>${sel('ribbon', 0, ['Red', 'Gold'])}`], [`<p>Ribbon</p>${sel('ribbon', 1, ['Red', 'Gold'])}`]],
+  ['ribbon colour without a label', [sel('ribbon', 0, ['Red', 'Gold'])], [sel('ribbon', 1, ['Red', 'Gold'])]],
+  ['care plan billing', [`<p>Add a care plan</p>${opts('label', 'class="on"', 0, ['Monthly', 'Yearly'])}`], [`<p>Add a care plan</p>${opts('label', 'class="on"', 1, ['Monthly', 'Yearly'])}`]],
+  ['question votes', ['', '', '', opts('button', 'aria-pressed="true"', 0, ['Helpful', 'Not helpful'])], ['', '', '', opts('button', 'aria-pressed="true"', 1, ['Helpful', 'Not helpful'])]],
+  ['another item by size in a later section', ['', '', '', `<h2>Teapots</h2><p>Glass pot</p>${sel('size', 0, ['1 l', '2 l'])}`], ['', '', '', `<h2>Teapots</h2><p>Glass pot</p>${sel('size', 1, ['1 l', '2 l'])}`]],
+  ['another item by size in the side column', ['', '', `<div><b>Glass pot</b>${sel('size', 0, ['1 l', '2 l'])}</div>`], ['', '', `<div><b>Glass pot</b>${sel('size', 1, ['1 l', '2 l'])}</div>`]],
+  ['size sells out', ['<p>Size: 2 l</p>'], ['<p>Size: 2 l (last one)</p>']],
+  ['size written another way', ['<p>Size: 2 l</p>'], ['<p>Size: 2 litres</p>']],
+  ['size corrected with detail', ['<p>Size: Large</p>'], ['<p>Size: Large / 2 l</p>']],
+  ['colour wording', ['<p>Colour: Copper</p>'], ['<p>Colour: Bright copper</p>']],
+  ['handle replaced under warranty', [''], ['<p>Worn handles are replaced by us for free.</p>']],
+  ['whistle was replaced', [''], ['<p>The whistle has been replaced by a louder one.</p>']],
+  ['it replaces another', [''], ['<p>The Isla Steel Kettle was replaced by the Isla Copper Kettle.</p>']],
+  ['old site replaced', [''], ['', '<p>Our old website has been replaced by this one</p>']],
+  ['refurbishing service', [''], ['<p>Refurbished handles in stock</p>']],
+  ['refurbished range in side column', [''], ['', '', '<a href="/r">Refurbished</a>']],
+  ['tax free day', [''], ['<p>Without tax this weekend: we pay it</p>']],
+  ['price held', [''], ['<p>Prices held for a week</p>']],
+  ['daily offer', [''], ['<p>Daily offer</p>']],
+  ['now showing in store', [''], ['<p>Now showing: Summer kettle displays</p>']],
+  ['code format changes', ['<p>SKU: <i itemprop="sku">IK-20</i></p>'], ['<p>SKU: <i itemprop="sku">IK20</i></p>']],
+  ['code of a side item', ['', '', '<p>Descaler <i itemprop="sku">DS-1</i></p>'], ['', '', '<p>Tea towel <i itemprop="sku">TT-4</i></p>']]
+];
+const traps2: T[] = [
+  ['volume picker', [opts('button', 'class="selected"', 0, ['2 l', '1 l'])], [opts('button', 'class="selected"', 1, ['2 l', '1 l'])]],
+  ['size dropdown with a heading', [`<h3>Size</h3>${sel('s1', 0, ['Large', 'Small'])}`], [`<h3>Size</h3>${sel('s1', 1, ['Large', 'Small'])}`]],
+  ['size with stock text', [opts('li', 'class="current"', 0, ['Large (3 left)', 'Small (9 left)'])], [opts('li', 'class="current"', 1, ['Large (sold out)', 'Small (8 left)'])]],
+  ['finish with a label', [`<p>Choose a finish:</p>${opts('button', 'aria-pressed="true"', 0, ['Polished', 'Raw'])}`], [`<p>Choose a finish:</p>${opts('button', 'aria-pressed="true"', 1, ['Polished', 'Raw'])}`]],
+  ['colour swatches by class', [opts('a', 'class="active"', 0, ['Rosé', 'Verdigris'], 'color-options')], [opts('a', 'class="active"', 1, ['Rosé', 'Verdigris'], 'color-options')]],
+  ['set or single', [sel('set', 0, ['Set of 2', 'Single'])], [sel('set', 1, ['Set of 2', 'Single'])]],
+  ['VAT toggle above', ['', opts('button', 'aria-pressed="true"', 0, ['Inc. VAT', 'Ex. VAT'])], ['', opts('button', 'aria-pressed="true"', 1, ['Inc. VAT', 'Ex. VAT'])]],
+  ['new or pre-owned', [opts('button', 'aria-selected="true"', 0, ['New', 'Pre-owned'])], [opts('button', 'aria-selected="true"', 1, ['New', 'Pre-owned'])]],
+  ['hire tab', [opts('button', 'aria-selected="true"', 0, ['Buy', 'Hire'])], [opts('button', 'aria-selected="true"', 1, ['Buy', 'Hire'])]],
+  ['size line', ['<p>Size: Large</p>'], ['<p>Size: Small</p>']],
+  ['colour line', ['<p>Colour: Copper</p>'], ['<p>Colour: Black</p>']],
+  ['condition line', [''], ['<p>Condition: Refurbished</p>']],
+  ['ex-display badge', [''], ['<span>Ex-display</span>']],
+  ['visible code', ['<p>Item no: <i itemprop="sku">IK20</i></p>'], ['<p>Item no: <i itemprop="sku">MS11</i></p>']],
+  ['name replaced', [''], ['<p>The Isla Copper Kettle has been superseded by the Morven</p>']],
+  ['discontinued, replaced', [''], ['<p>Discontinued - replaced by the Morven Steel Kettle</p>']],
+  ['now showing another kettle', [''], ['', '<p>Now showing: Morven Steel Kettle</p>']],
+  ['monthly charge', [''], ['<p>Billed monthly for 6 months</p>']],
+  ['per person', [''], ['<p>Price per person</p>']],
+  ['excludes tax', [''], ['<p>excl. 20% VAT</p>']],
+  ['lid only', [''], ['<p>Price is for the lid only</p>']],
+  ['shop-soiled', [''], ['<p>Shop-soiled, small dents</p>']],
+  ['trade-in price', [''], ['<p>Price after trade-in</p>']],
+  ['bundle price', [''], ['<p>When bought with any hob</p>']]
+];
+const HELD2 = ['ribbon colour without a label', 'another item by size in the side column', 'size written another way', 'code format changes'];
+const MISSED2 = ['lid only', 'shop-soiled', 'trade-in price', 'bundle price'];
+const run2 = ([, a, b]: T) => runCase(supertest(createApp()), web, { before: shop('$80.00', ...a), after: shop('$45.00', ...b), name: M, price: '$80.00' });
+
+describe('second set, real drops', () => {
+  it.each(drops2.filter(([l]) => !HELD2.includes(l)))('alerts: %s', async (...t) => expect(await run2(t)).toBe('alert'));
+  it.each(drops2.filter(([l]) => HELD2.includes(l)))('KNOWN LIMIT, needs a look: %s', async (...t) => expect(await run2(t)).toBe('look'));
+});
+describe('second set, traps', () => {
+  it.each(traps2.filter(([l]) => !MISSED2.includes(l)))('needs a look: %s', async (...t) => expect(await run2(t)).toBe('look'));
+  it.each(traps2.filter(([l]) => MISSED2.includes(l)))('KNOWN LIMIT, still alerts: %s', async (...t) => expect(await run2(t)).toBe('alert'));
+});
