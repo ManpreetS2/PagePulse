@@ -68,3 +68,26 @@ describe('hostile surroundings finish quickly and save little', () => {
     expect(confirm(kettle('$80.00', noise)).itemPriceLocator.length).toBeLessThan(50_000);
   }, 60_000);
 });
+
+it.each([
+  ['nothing else changes', 'Large', 'Large'],
+  ['another size is picked at the same time', 'Large', 'Small']
+])('a stock change on a confirmed page still alerts: %s', async (_label, was, now) => {
+  const request = supertest(createApp());
+  const page = (size: string, price: string, stock: string) =>
+    `<html><head><title>Shop</title></head><body><main><h1>Kettle</h1><div class="buy"><p class="price">${price}</p><button>Buy</button></div>` +
+    `<ul>${['Large', 'Small'].map((x) => `<li${x === size ? ' class="on"' : ''}>${x}</li>`).join('')}</ul>` +
+    `<h2>Availability</h2><p>The kettle is currently ${stock}.</p><h2>About</h2><p>A gooseneck kettle in brushed steel for slow and even pouring.</p></main></body></html>`;
+  web.html = page(was, '$80.00', 'out of stock');
+  const found = findItemCandidates(web.html);
+  const item = { nameId: found.names.find((n) => n.text === 'Kettle')!.id, priceId: found.prices[0]!.id };
+  const body = { name: 'Kettle', url: 'https://example.com/p', userIntent: 'Alert me when the kettle is back in stock', checkFrequency: 'manual', item };
+  const preview = (await request.post('/api/preview').send(body).expect(200)).body;
+  const made = await request.post('/api/monitors').send({ ...body, sectionHeading: preview.sections?.find((s: { heading: string }) => s.heading === 'Availability')?.heading }).expect(201);
+  web.html = page(now, was === now ? '$80.00' : '$45.00', 'in stock');
+  const out = (await request.post(`/api/monitors/${made.body.id}/check`).expect(200)).body;
+  const titles: string[] = (await request.get('/api/notifications')).body.map((n: { title: string }) => n.title);
+  expect(out.alertsCreated).toBe(1);
+  expect(titles.some((t) => /stock|available/i.test(t))).toBe(true);
+  expect(Boolean(out.monitor.item.problem)).toBe(was !== now);
+});
