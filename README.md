@@ -87,7 +87,9 @@ When a page shows prices, PagePulse offers the item names and prices it found. P
 
 For a confirmed monitor, price alerts compare only that item. PagePulse ties the price to the name by the block around them: a table row and column heading, a definition list entry, or the parts of the page from the name to the price. It alerts only when that block reads the same as when you confirmed it, apart from the price numbers. Otherwise (new wording such as a sale label or stock count, another price, another currency, a different picked size, a number that could be read two ways) the monitor shows **Needs a look** and sends no price alert. Confirm again to continue. Expect this often on busy shop pages: it is preferred to a wrong alert. Other page changes are reported as before.
 
-Limits: text outside that block is not compared, so a notice above the name or below the price ("replaced by …"), a note elsewhere changing what a number means, or a different product shown with identical wording under the old name will still be alerted.
+Outside that block, PagePulse looks for a few clear signs that a new number is for something else, and then also shows **Needs a look**: a different size, colour, plan, tax or condition option is picked, the product code changed, or a line near the item now says it was replaced, is used, excludes tax, or is priced per day, week and so on. An item confirmed before this check was added gets it once you confirm it again.
+
+Limits: other wording outside the block is not understood, so "balance due on delivery" or "here is the newer one instead" beside a lower number will still be alerted. So will a different product shown with identical wording under the old name, because that page is the same as one where your item got cheaper.
 
 ## Meaningful Change Detection
 
